@@ -4,7 +4,9 @@
 
 **公开 Windows 版本：0.3.0** · [下载安装包](https://github.com/SubtleMaple/my-translate/releases/tag/v0.3.0) · [版本更新记录](CHANGELOG.md)
 
-本文介绍当前开发源码。重构预览版可与原应用并行安装。想保留 Windows 原版的自评和复习进度，请在首次启动预览版前阅读[完整词库迁入指南](handbook/PREVIEW.md#首次启动前迁入-windows-学习记录)。也可以直接点「试读本地例句」，稍后从设置追加 JSON 词条。[开发状态](handbook/CURRENT_STATE.md)区分公开版本、主线和本次工作区。
+本文介绍 `main` 的阅读工作区。上方公开安装包仍是重构前的版本。两者都标为 0.3.0，具体差异见[开发状态](handbook/CURRENT_STATE.md)。
+
+**从旧版 Windows 更新**时，先从托盘退出原应用，备份 `%APPDATA%\My Translate`。从主线构建的常规版沿用原应用身份和 v5 词库，能接着复习，无需导入。预览版独立保存数据，两边的记录不会自动合并。需要并行试用时，请先读[预览与数据迁入指南](handbook/PREVIEW.md)。
 
 ## 功能
 

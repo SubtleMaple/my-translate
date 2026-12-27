@@ -116,6 +116,7 @@ pwsh -NoProfile -File scripts/test-android.ps1 -Preview -Device $device -Phase a
 ```powershell
 pnpm dist
 node scripts/verify-package.cjs
+pnpm exec electron tests/package-smoke.cjs release
 ```
 
 默认目录为release，NSIS文件名随根版本变化；[verify-package.cjs](../scripts/verify-package.cjs) 核对asar内应用版本、out运行文件、图标/WASM及FSRS包一致性，并输出安装包SHA256。
@@ -124,11 +125,14 @@ node scripts/verify-package.cjs
 
 ```powershell
 pnpm build
-pnpm exec electron-builder --config.directories.output=release/verification-build
+pnpm exec electron-builder --config.directories.output=release/verification-build --win nsis --x64 --publish never
 node scripts/verify-package.cjs release/verification-build
+pnpm exec electron tests/package-smoke.cjs release/verification-build
 ```
 
-构建本身成功不等于测试已完成；验证完的out与发布包必须一致。不要在持续运行的dev/HMR任务同时写out时打包。
+打包期间不要让开发任务改写 `out`。冒烟测试在隔离的临时目录加载包内文件，核对常规身份、窗口、数据库与五个页面。它不覆盖 NSIS 安装和卸载。
+
+切换默认构建时，先确认原程序已经从托盘退出。将原 `win-unpacked`、安装包、对应的 `.blockmap` 和 `latest.yml` 作为一组保留在独立回退目录，再移入同一批验证过的新文件。在默认目录重新执行校验和冒烟测试。若需回退，退出后按组恢复旧文件。程序备份不含用户数据，升级前另行备份用户目录，勿用预览词库覆盖原词库。
 
 ## Android版本与签名
 
