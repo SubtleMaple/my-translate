@@ -119,6 +119,7 @@ async function main() {
   await click('生词本')
   await until(() => evaluate(() => !!document.querySelector('[aria-controls^="vocab-detail-"]')), 'vocab UI')
   await evaluate(id => document.querySelector(`[aria-controls="vocab-detail-${id}"]`).click(), noun.id)
+  await until(() => evaluate(() => !!document.querySelector('details mark')), 'source loaded')
   await evaluate(() => { document.querySelector('details').open = true })
   assert.equal(await evaluate(() => document.querySelector('details mark').textContent), 'saw')
   assert.equal(await evaluate(() => document.querySelector('details mark').previousSibling.textContent), 'I saw a rusty ')

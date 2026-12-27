@@ -25,7 +25,7 @@ sql.js内存数据库使用 `PRAGMA user_version` 逐版本迁移，目前为v5�
 
 - 身份：`id / word / word_lower`。word为词头，word_lower用于大小写归一去重；旧词条保留旧词形。
 - 学习内容：`phonetic / pos / brief / detail / note`，detail为Markdown，note为用户备注。
-- 生成状态：`status`为pending/ready/failed；`fail_reason`记录失败原因。
+- 生成状态：`status`为pending/ready/failed；`fail_reason`记录失败原因。详情队列使用 pending 行的 `fail_reason` 记录「请求可能已发出」的可读说明。[首次派发](../src/main/services/vocabService.ts)前提交并立即落盘，同轮 429 重试共用该标记。成功、失败或重置后替换说明。重启时带标记的 pending 转为需手动重试的 failed。未标记的队列项仍可自动开始。
 - 来源与计数：`context_sentence / sources / count`。
 - 时间：`created_at / updated_at`，均为Unix毫秒。
 
@@ -47,7 +47,9 @@ sql.js内存数据库使用 `PRAGMA user_version` 逐版本迁移，目前为v5�
 - 归一后的相同词头在同批计一次，来源可保存多处。重复摘词增加count；查词收藏已有词幂等、不增加count。
 - `context_sentence`用于原有详情生成语境；新增来源数组不会把已有详情/备注替换为新模型结果。sources数量不是count的别名。
 
-相关实现：[tokenize](../src/shared/tokenize.ts)、[normalizeWord](../src/main/llm/normalizeWord.ts)、[vocabRepo](../src/main/db/vocabRepo.ts)。
+相关实现见 [tokenize](../src/shared/tokenize.ts)、[normalizeWord](../src/main/llm/normalizeWord.ts) 与 [vocabRepo](../src/main/db/vocabRepo.ts)。
+
+[阅读标记查询](../src/main/db/readingRepo.ts) 在首次读取时为当前数据库句柄建立有容量限制的内存索引。索引只缩小候选范围，每次返回前仍核对完整原文、词形和位置。无位置的来源不产生标记。提交后增量更新，批量迁入后失效重建，事务内读取绕过缓存。索引与界面草稿都不会写入数据库。
 
 ## 推荐持久状态
 
@@ -76,7 +78,8 @@ JSON结构定义在 [shared/recommendations.ts](../src/shared/recommendations.ts
 - candidate payload含词头、屈折变体、词族、等级、领域、拟解释词性/义项、理由和估计实用性。候选库可有历史缓存，但本批补位只读取queueIds。
 - history保存kind、topic、updated_at、shown_at、looked_up_at、feedback_word；同次词形反馈用feedback_word归组撤销，不靠时间戳猜测分组。
 - 查询历史和候选消费由成功查词调用 `recordLookup`；认识/不感兴趣会消费；普通收藏由词库排除逻辑在读队列时清除匹配词。不能重复将收藏计为一次查询消费。
-- 新候选与激活批次在同一SQL事务提交。已消费ID从queueIds持久移除，冷却期过去也不会自动回到该批。
+- 新候选与激活批次在同一 SQL 事务提交，队列顺序与查词或反馈历史同时更新。冷却期过去不会把已消费的 ID 放回本批。
+- 推荐和精筛页面的 `modelRevision` 是进程内的临时标记，密钥和临时标记都不写入推荐状态。继续精筛时要从当前页面重新绑定，不能沿用重启前的版本。
 - 旧缓存首次读时本地接入至多10个候选；耗尽后的空数组必须保留，不能改回null，否则会错误触发付费初始化。
 
 状态转移见 [推荐候选队列](BUSINESS_RULES.md#推荐候选队列)。
@@ -90,30 +93,36 @@ JSON结构定义在 [shared/recommendations.ts](../src/shared/recommendations.ts
 - rating为1–4；跳过日志rating为null，不更新记忆。撤销把事件标为reverted并恢复beforeMemory/beforeSession，同时提升revision。
 - `review_cards.card.reps`、有效评分日志次数、首次评分统计、额外加练次数、vocabulary.count是不同语义；FSRS lapses也不是所有“忘了”按钮次数。
 
-[vocabViewService.ts](../src/main/services/vocabViewService.ts) 和 [learning.ts](../src/shared/learning.ts) 派生LearningSummary：长期阶段、S、即时R/risk、有效评分数、最近评分与到期信息。聚合排除跳过/撤销，跨日依据要求成功自评至少相隔24小时。派生摘要按统一evaluatedAt计算，不写回词条，不因浏览修改复习安排。
+[vocabViewService.ts](../src/main/services/vocabViewService.ts) 和 [learning.ts](../src/shared/learning.ts) 用同一查询时刻派生长期阶段、稳定性、即时回忆率、遗忘风险及有效证据。列表只传递 `VocabViewItem` 摘要，完整词条和来源由 `getVocabViewEntry` 按 ID 读取。搜索条件在投影前应用，未显示的长段内容仍可命中。
+
+[学习概览](../src/main/services/studyService.ts) 以本地午夜划分日期，逐日计算边界以适应夏令时。过去 28 天从仍在库词条的创建时间和未撤销的有效评分派生。未来七天按记忆卡下一次到期时间归桶，逾期归今天，自测可用条件与抽题共用。[自测服务](../src/main/services/reviewService.ts) 读取未改变的会话时不写入数据库。[明细查询](../src/main/db/studyRepo.ts)与统计共用有效事件条件，读取当前页的词头和时间。复习安排按到期先后，新增词和评分按倒序，每页 30 条。新一轮评分或撤销改变页数时，页码收敛到末页。概览返回 `nextChangeAt` 用于可见时刷新。
 
 ## 平台持久化
 
 | 项目 | Windows | Android |
 |---|---|---|
-| DB加载 | [main/db/database.ts](../src/main/db/database.ts) 读取WASM与userData数据库 | [android/database.ts](../src/android/database.ts) 从NativeHost读加密存储解出的base64，选择WASM或JS引擎 |
-| DB保存 | [persist.ts](../src/main/db/persist.ts)：markDirty后800ms防抖，export→tmp→rename；正常退出强制flush | markDirty标记并排0ms保存；RPC成功响应与事件发送前同步flush，经Java AES-GCM + AtomicFile写盘 |
-| 设置 | [main/settings.ts](../src/main/settings.ts)：内存缓存、300ms防抖JSON原子替换 | [android/settings.ts](../src/android/settings.ts)：先同步原生写入，再更新内存cache |
-| 损坏加载 | 现有实现捕获加载/迁移异常，尝试重命名corrupt备份后建空库 | integrity_check/解密失败会报错保留原文件；高于v5拒绝启动 |
-| 数据位置 | dev与packaged userData分离；开发可指定隔离目录 | App私有files目录中的settings.enc/database.enc，Keystore密钥留在设备 |
+| 数据库加载 | [数据库](../src/main/db/database.ts) 读取 userData 的 SQLite 文件，WASM 在应用资源中 | [手机数据库](../src/android/database.ts) 解密后从 Base64 读入，按 WebView 选择 WASM 或纯 JS |
+| 数据库保存 | [persist.ts](../src/main/db/persist.ts) 将 800 毫秒内的写入合并，导出到同目录临时文件再替换，正常退出提交未保存的更改 | 标脏后安排保存，词库命令成功返回或发出变更事件前同步保存。Java 用 AES-GCM 和 AtomicFile 写入 |
+| 设置 | [主进程设置](../src/main/settings.ts) 同步写入模型变更，普通偏好合并 300 毫秒内的改动 | [手机设置](../src/android/settings.ts) 先同步完成原生写入，再更新内存 |
+| 异常打开 | 两端共用 [openVocabulary](../src/shared/databaseSchema.ts)，只在文件缺失时建新库。拒绝损坏、未知、较新版本或缺少关键表的数据库 | 解密或校验失败保留原文件并停止启动 |
+| 数据位置 | 开发版默认在 My Translate Development，常规安装版在 My Translate，预览版在 My Translate Preview。开发验证可显式指定目录 | 各包的私有 files 目录分别保存 settings.enc 和 database.enc，Keystore 密钥留在本机 |
 
-Windows默认位置见 [README](../README.md#数据与配置位置)。Android实现见 [native.ts](../src/android/native.ts)、[host.ts](../src/android/host.ts) 和 [Java宿主](../android/app/src/main/java/com/mytranslate/mobile/MainActivity.java)。两平台没有自动同步。
+Windows 默认位置见 [README](../README.md#数据与配置位置)。Android 桥接见 [native.ts](../src/android/native.ts)、[delivery.ts](../src/android/delivery.ts) 和 [原生宿主](../android/app/src/main/java/com/mytranslate/mobile/MainActivity.java)。[长备注](../src/android/noteTransfer.ts)每段最多 65,536 个 UTF-16 单位。服务一次只暂存一份，10 分钟失效，校验顺序、标识、字节总量和完整字符后写入。Android 单条上限为 16 MiB（UTF-8）。
+
+两端共用[设置校验与合并](../src/shared/settings.ts)。Windows 读取旧配置时将原明文密钥与服务地址交给 Electron safeStorage 保护，写入新格式的 `protectedKeys`。密钥不可用、解密失败或地址不一致时保留原文件。其他设置和 Windows 词库仍是本机可读文件。旧版应用可能需要重新输入密钥，切换版本前完整备份原用户目录。
+
+两端设置页只接收 `hasApiKey`。未提交密钥字段表示保留，显式空串表示移除。切换生效模型前先暂停旧任务，必要时强制保存已完成、已删除和已暂停的 pending 记录，避免重启后误发。
 
 ### 事务与保存失败不是一回事
 
-SQL事务保证内存中候选/评分等多表更新一致；平台落盘发生在提交后。Windows写盘失败会记录日志并保持dirty等待后续保存；Android可能在SQL已提交后因同步写盘失败返回错误，内存变更仍存在，dirty保留。
+[SQL 事务](../src/main/db/sql.ts) 只保证内存库内更新的一致性。平台落盘在提交后。Windows 写盘失败保留脏标记、提示并在五秒后重试。正常退出仍失败时可返回应用，明确放弃后才带着未保存的改动退出。Android 写失败可能使已提交的命令返回错误，内存改动仍保留。应用提示保持打开并安排有限次数重试，恢复时补发词库与学习变更。设置写入与翻译分片独立于无关的词库写入错误。
 
 因此“RPC报错”不总等于“业务已回滚”，不能盲目重放会增加计数的操作。评分有幂等事件、批次刷新有事务，其他操作应核对实际状态；验证写失败时同时检查内存、磁盘、错误与重试行为。
 
 ## 迁移与删除的修改步骤
 
 1. 在shared schema追加版本；不得改旧迁移来假装升级已经运行的用户库。
-2. 同步仓储映射、默认JSON字段、共享类型、Android较新版本拒绝条件；尤其检查当前Android代码中的版本上限。
+2. 同步仓储映射、默认 JSON 字段和共享类型。两端使用同一 DATABASE_VERSION，回归较新版本拒绝及旧库迁移。
 3. JSON payload加字段要在默认对象/读取合并中兼容旧值，并区分null、空数组和缺失属性。
 4. 所有SQL写入经过仓储/业务事务并markDirty；通知放在业务提交后。
 5. 使用合成旧库验证跨版本升级、原字段不变、损坏/写失败、重启复读；跑两端对应测试，见 [验证矩阵](TESTING_RELEASE.md#验证矩阵)。
@@ -122,4 +131,20 @@ SQL事务保证内存中候选/评分等多表更新一致；平台落盘发生�
 
 [vocabExport.ts](../src/shared/vocabExport.ts) 的JSON格式版本为1，CSV列固定、sources_json保留完整来源；不含设置/API Key、推荐队列或完整复习会话。读取示例见 [README](../README.md#词库导出格式与分析)。
 
-Windows在保存位置确认后取全量快照并临时文件替换；Android在启动导出时取快照，交给系统文档选择器保存，返回的filePath是URI。不要把Android URI当Node文件路径处理。
+Windows 在保存位置确认后取全量快照并临时文件替换。Android 在启动导出时取快照，交给系统文档选择器保存，返回的 filePath 是 URI。不要把 Android URI 当作 Node 文件路径。
+
+### Windows 原版完整词库
+
+原版 v0.3.0 的 v5 文件包含自评、会话、卡片和推荐状态。预览版保留同一数据模型。[首次迁入](PREVIEW.md#首次启动前迁入-windows-学习记录)只处理用户明确选定的可信本机备份。工具拒绝原应用目录、链接、带有 SQLite 临时文件的备份、文件头或长度异常及版本不符的输入。它以只读方式锁定源文件，在同一盘的临时目录复制词库并校验哈希，最后移动整个新目录。目标目录必须不存在。
+
+复制后先通过 Windows 系统目录中的 `winsqlite3.dll` 以只读模式检查副本的 SQLite 完整性和 v5 业务表，在校验通过前不会启用目录。工具没有迁移逻辑，不导入设置或启动模型。首次打开时仍由 `openVocabulary` 校验完整性和业务表字段。数据库内未完成任务使用正常启动恢复规则。原应用和备份各自独立，后续写入不会双向同步。Android 的本机加密文件不能使用该工具。
+
+### 词库迁入
+
+[格式检查](../src/shared/vocabImport.ts) 只接收 v1 JSON。检查应用名、时间单位、UTF-16 起止约定、词条总数、状态、计数及来源的真实位置。保留旧版长备注与已生成内容，不执行任何由文件指定的操作。导入兼容早期的长短语，词头及来源拼写可达原文长度上限，新摘词仍限制 160 字符。
+
+1. UI 先检查 UTF-8 和 16 MiB 文件限制。每次发送不超过 65,536 个 UTF-16 单位，分块不拆开代理对。
+2. [导入服务](../src/main/services/vocabImportService.ts) 验证顺序与总量，生成仅在内存中的临时预览。新上传替换旧预览，十分钟无后续操作失效，取消不改库。
+3. 用户确认后只对预览中拟新增的词头再次查重。使用 [importRepo](../src/main/db/importRepo.ts) 一次事务追加，重新分配 ID，保留创建和更新时间、计数、详情、备注和来源。原先未完成的生成任务改为可手动重试，避免自动调用模型。SQL 异常整批回滚，写盘异常按上文处理。
+4. 迁入不会把文件中的 ID 关联到本机已有记忆、推荐或会话，也不会恢复原应用未导出的记录。
+5. [分卷工具](../src/shared/vocabParts.ts)共用 v1 字段校验，按重新编码后每份完整 JSON 的 UTF-8 字节数分卷。原顺序及文件中的重复项不变。单条过大时停止，保留原文件。

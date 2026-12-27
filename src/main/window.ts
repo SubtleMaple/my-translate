@@ -1,12 +1,14 @@
 import { app, BrowserWindow, screen } from 'electron'
+import { preview, title } from './identity'
 import { join } from 'node:path'
 
 import { getSettings, updateSettings } from './settings'
 import type { WindowBounds } from '../shared/types'
+import { fitWindow, MINIMAL, modeSize, NORMAL, titleControlsVisible, type WindowSize } from './windowLayout'
 
 /**
  * 主窗口管理：无边框悬浮窗
- * - bounds 记忆与恢复（恢复前校验落在某块屏幕可见区域内）
+ * - 按当前显示器工作区恢复窗口，处理拔屏、缩放和任务栏变化
  * - 关闭 → 隐藏到托盘（quitting 标记为 true 时才真正退出）
  * - 置顶 / 透明度的应用入口（编排逻辑在 ipc.ts / tray.ts，避免循环依赖）
  */
@@ -14,14 +16,8 @@ import type { WindowBounds } from '../shared/types'
 let mainWindow: BrowserWindow | null = null
 let quitting = false
 
-/** 完整模式最小尺寸 */
-const FULL_MIN = { width: 340, height: 420 }
-/** 极简模式最小尺寸（TitleBar 36 + 操作栏 36 + 文本框最小余量） */
-const MINIMAL_MIN = { width: 260, height: 140 }
-/** 进入极简模式时自动缩小到的紧凑默认尺寸 */
-const MINIMAL_DEFAULT = { width: 320, height: 240 }
-/** 进入极简模式前的窗口尺寸（退出时恢复） */
-let minimalBoundsBefore: WindowBounds | null = null
+let layout = NORMAL
+let beforeMinimal: { size: WindowSize; maximized: boolean } | null = null
 
 export function isQuitting(): boolean {
   return quitting
@@ -44,20 +40,65 @@ export function clampOpacity(v: number): number {
   return Math.min(1, Math.max(0.5, v))
 }
 
-/** 校验 bounds 与当前任一显示器工作区有交集（防拔扩展屏后窗口"消失"） */
-function boundsVisible(b: WindowBounds): boolean {
-  return screen.getAllDisplays().some((d) => {
-    const wa = d.workArea
-    return (
-      b.x < wa.x + wa.width && b.x + b.width > wa.x && b.y < wa.y + wa.height && b.y + b.height > wa.y
-    )
+function displays() {
+  const primary = screen.getPrimaryDisplay()
+  return [primary, ...screen.getAllDisplays().filter(display => display.id !== primary.id)]
+}
+
+function applyBounds(win: BrowserWindow, target: WindowBounds | null): void {
+  if (!target) return
+  const b = win.getBounds()
+  if (b.x !== target.x || b.y !== target.y || b.width !== target.width || b.height !== target.height) {
+    win.setBounds(target)
+  }
+}
+
+function recoverWindow(win: BrowserWindow): void {
+  if (win.isDestroyed() || win.isMinimized() || quitting) return
+  const monitors = displays()
+  const areas = monitors.map(d => d.workArea)
+  if (!areas.some(area => area.width > 0 && area.height > 0)) return
+  if (win.isFullScreen()) {
+    if (!titleControlsVisible(win.getContentBounds(), monitors.map(d => d.bounds))) win.setFullScreen(false)
+    return
+  }
+  if (win.isMaximized()) {
+    if (titleControlsVisible(win.getContentBounds(), areas)) return
+    win.unmaximize()
+    if (win.isMaximized()) return
+  }
+  applyBounds(win, fitWindow(areas, layout, win.getBounds()))
+}
+
+/** Wait for Windows to finish applying the related DPI and monitor events.
+ * Do not reposition a window during an ordinary drag or manual resize. */
+function watchDisplays(win: BrowserWindow): void {
+  let pending: ReturnType<typeof setTimeout> | undefined
+  function schedule() {
+    clearTimeout(pending)
+    pending = setTimeout(() => {
+      if (!win.isDestroyed() && win.isVisible()) recoverWindow(win)
+    }, 120)
+  }
+  screen.on('display-added', schedule)
+  screen.on('display-removed', schedule)
+  screen.on('display-metrics-changed', schedule)
+  win.on('show', schedule)
+  win.on('restore', schedule)
+  win.on('unmaximize', schedule)
+  win.on('leave-full-screen', schedule)
+  win.once('closed', () => {
+    clearTimeout(pending)
+    screen.off('display-added', schedule)
+    screen.off('display-removed', schedule)
+    screen.off('display-metrics-changed', schedule)
   })
 }
 
-function saveBounds(win: BrowserWindow): void {
-  if (win.isMinimized()) return
+export function saveBounds(win: BrowserWindow): void {
+  if (win.isDestroyed()) return
   try {
-    updateSettings({ window: { bounds: win.getBounds() } })
+    updateSettings({ window: { bounds: win.getNormalBounds() } })
   } catch (e) {
     console.error('[window] 保存窗口位置失败:', e)
   }
@@ -65,16 +106,16 @@ function saveBounds(win: BrowserWindow): void {
 
 export function createMainWindow(): BrowserWindow {
   const settings = getSettings()
-  const saved = settings.window.bounds
-  const useSaved = saved !== null && boundsVisible(saved)
-  const minimum = settings.ui.minimal ? MINIMAL_MIN : FULL_MIN
+  layout = settings.ui.minimal ? MINIMAL : NORMAL
+  // A saved compact window is not evidence of a previous normal size.
+  beforeMinimal = null
+  const initial = fitWindow(displays().map(d => d.workArea), layout, settings.window.bounds)
 
   const win = new BrowserWindow({
-    width: useSaved ? Math.max(saved.width, minimum.width) : 400,
-    height: useSaved ? Math.max(saved.height, minimum.height) : 560,
-    ...(useSaved ? { x: saved.x, y: saved.y } : {}),
-    minWidth: minimum.width,
-    minHeight: minimum.height,
+    title,
+    ...(initial ?? layout.preferred),
+    minWidth: layout.minimum.width,
+    minHeight: layout.minimum.height,
     frame: false,
     resizable: true,
     show: false,
@@ -92,16 +133,16 @@ export function createMainWindow(): BrowserWindow {
 
   win.setAlwaysOnTop(settings.window.alwaysOnTop)
   win.setOpacity(clampOpacity(settings.window.opacity))
-  // 启动即按极简模式设置最小尺寸（不自动缩小，尊重已保存的 bounds）
-  applyMinimalMode(settings.ui.minimal, false)
+  watchDisplays(win)
 
   win.once('ready-to-show', () => {
+    recoverWindow(win)
     win.show()
   })
 
   win.on('close', (e) => {
-    saveBounds(win)
     if (!quitting) {
+      saveBounds(win)
       // 关闭 = 隐藏到托盘
       e.preventDefault()
       win.hide()
@@ -112,11 +153,15 @@ export function createMainWindow(): BrowserWindow {
     mainWindow = null
   })
 
-  const devUrl = process.env['ELECTRON_RENDERER_URL']
+  // 只允许入口页拥有 preload 能力，拒绝词条、拖放或第三方链接引起的跳转。
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  win.webContents.on('will-navigate', (event) => event.preventDefault())
+  win.webContents.on('will-attach-webview', (event) => event.preventDefault())
+  const devUrl = !app.isPackaged && process.env['ELECTRON_RENDERER_URL']
   if (devUrl) {
     win.loadURL(devUrl)
   } else {
-    win.loadFile(join(__dirname, '../renderer/index.html'))
+    win.loadFile(join(__dirname, '../renderer/index.html'), preview ? { hash: 'preview' } : {})
   }
 
   return win
@@ -124,8 +169,9 @@ export function createMainWindow(): BrowserWindow {
 
 export function showMainWindow(): void {
   const win = getMainWindow() ?? createMainWindow()
-  if (!win.isVisible()) win.show()
   if (win.isMinimized()) win.restore()
+  recoverWindow(win)
+  if (!win.isVisible()) win.show()
   win.focus()
 }
 
@@ -137,40 +183,22 @@ export function applyOpacity(value: number): void {
   getMainWindow()?.setOpacity(clampOpacity(value))
 }
 
-/**
- * 极简模式窗口适配
- * - 进入：记忆当前 bounds → 放开最小尺寸（260×140）→ shrink=true 时自动缩到紧凑默认（320×240）
- * - 退出：恢复完整最小尺寸（340×420）→ 当前小于完整最小则用进入前尺寸恢复（用户手动拉大则保持）
- * @param shrink 运行期切换时才自动缩小；启动恢复（shrink=false）只设最小尺寸，尊重已保存 bounds
- */
+/** Remember the normal size, but keep the user's latest monitor and position. */
 export function applyMinimalMode(minimal: boolean, shrink = true): void {
   const win = getMainWindow()
-  if (!win) return
+  const next = minimal ? MINIMAL : NORMAL
+  if (!win || win.isDestroyed() || layout === next) return
 
-  if (minimal) {
-    if (minimalBoundsBefore === null) {
-      minimalBoundsBefore = win.getBounds()
-    }
-    win.setMinimumSize(MINIMAL_MIN.width, MINIMAL_MIN.height)
-    if (shrink) {
-      const b = win.getBounds()
-      const w = Math.min(b.width, MINIMAL_DEFAULT.width)
-      const h = Math.min(b.height, MINIMAL_DEFAULT.height)
-      if (w < b.width || h < b.height) {
-        win.setSize(w, h)
-      }
-    }
-  } else {
-    // Read before raising the minimum: Windows may immediately resize the window.
-    const b = win.getBounds()
-    win.setMinimumSize(FULL_MIN.width, FULL_MIN.height)
-    if (b.width < FULL_MIN.width || b.height < FULL_MIN.height) {
-      if (minimalBoundsBefore !== null) {
-        win.setBounds(minimalBoundsBefore)
-      } else {
-        win.setSize(Math.max(b.width, FULL_MIN.width), Math.max(b.height, FULL_MIN.height))
-      }
-    }
-    minimalBoundsBefore = null
-  }
+  // Windows can resize immediately upon raising the minimum. Capture first.
+  const current = win.getNormalBounds()
+  const size = minimal && !shrink ? current : modeSize(current, minimal, beforeMinimal?.size ?? null)
+  const maximize = !minimal && beforeMinimal?.maximized &&
+    (current.width < NORMAL.minimum.width || current.height < NORMAL.minimum.height)
+  beforeMinimal = minimal ? { size: current, maximized: win.isMaximized() } : null
+  layout = next
+  if (minimal && shrink && win.isMaximized()) win.unmaximize()
+  win.setMinimumSize(layout.minimum.width, layout.minimum.height)
+  if (win.isMinimized() || win.isMaximized() || win.isFullScreen()) return
+  applyBounds(win, fitWindow(displays().map(d => d.workArea), layout, current, size))
+  if (maximize) win.maximize()
 }

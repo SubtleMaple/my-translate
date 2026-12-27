@@ -506,8 +506,8 @@ test('预览复筛跨批续跑，原位更新卡片和储备词，删除与消�
 })
 
 test('预览复筛归并旧变形时保留本批位置，储备的同词头只出现一次', async () => {
-  const old = { ...candidate('glimmers'), source: 'corpus' as const, forms: [], reason: '来自导入语料，文中出现 4 次。' }
-  saveCandidates([old as WordRecommendation],Date.now(),{...getRecommendationState(),coldLevel:'B2',corpusPool:[{word:'glimmer',count:3},{word:'mineral',count:2}]})
+  const old: Omit<WordRecommendation, 'id'> = { ...candidate('glimmers'), topic: 'technology', level: 'B2', source: 'corpus', forms: [], reason: '来自导入语料，文中出现 4 次。' }
+  saveCandidates([old],Date.now(),{...getRecommendationState(),coldLevel:'B2',corpusPool:[{word:'glimmer',count:3},{word:'mineral',count:2}]})
   const initial = await getRecommendations({allowGenerate:false})
   const job = reviewCorpusWords(['glimmers','glimmer']).corpusProgress!
   setFetchImpl(async (_url, init) => {

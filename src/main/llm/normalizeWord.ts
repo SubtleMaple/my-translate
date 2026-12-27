@@ -1,5 +1,6 @@
 import type { LlmSettings, VocabSelection, WordSource } from '../../shared/types'
-import { focusContext, selectionFromOffsets, selectionKey } from '../../shared/tokenize'
+import { focusContext, indexWords, selectionKey } from '../../shared/tokenize'
+import { MAX_READING_LENGTH } from '../../shared/types'
 import { detectInjection } from '../../shared/injection'
 import { getActiveLlm } from '../../shared/llm'
 import { chatCompletion, LlmError } from './client'
@@ -52,7 +53,7 @@ export function parseNormalized(content: string, words: string[], context: strin
 
 export async function normalizeWords(words: string[], context: string, settings: LlmSettings, signal?: AbortSignal, selections?: VocabSelection[]): Promise<WordSource[]> {
   const inputs = validateWords(words)
-  if (typeof context !== 'string' || context.length > 100_000) throw new LlmError('原文过长，请分段摘词')
+  if (typeof context !== 'string' || context.length > MAX_READING_LENGTH) throw new LlmError('原文过长，请分段摘词')
   const safeContext = detectInjection(context).blocked ? '' : context
   const targets = inputs.map((original, id) => ({ id, original,
     ...(safeContext && selections?.[id] ? { focus: focusContext(safeContext, selections[id]) } : {}) }))
@@ -65,11 +66,12 @@ export async function normalizeWords(words: string[], context: string, settings:
 
 /** 摘词 IPC 必须提供有效位置；只去除相同范围的重复提交，不按拼写去重。 */
 export async function normalizeSelections(selections: VocabSelection[], context: string, settings: LlmSettings): Promise<WordSource[]> {
-  if (typeof context !== 'string' || context.length > 100_000) throw new LlmError('原文过长或格式无效，请重新摘词')
+  if (typeof context !== 'string' || context.length > MAX_READING_LENGTH) throw new LlmError('原文过长或格式无效，请重新摘词')
   if (!Array.isArray(selections) || !selections.length || selections.length > 50) throw new LlmError('每次请选择 1–50 处单词或短语')
   const unique = new Map<string, VocabSelection>()
+  const index = indexWords(context)
   for (const item of selections) {
-    const matched = item && typeof item === 'object' ? selectionFromOffsets(context, item) : null
+    const matched = item && typeof item === 'object' ? index.fromOffsets(item) : null
     if (!matched || matched.text !== item.text) throw new LlmError('选词位置与原文不匹配，请重新选择')
     unique.set(selectionKey(matched), matched)
   }

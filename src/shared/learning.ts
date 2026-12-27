@@ -1,4 +1,6 @@
-import type { CloudMetric, LearningStage, LearningSummary, VocabSortBy, VocabViewEntry } from './types'
+import type { CloudMetric, LearningStage, LearningSummary, VocabSortBy, VocabViewItem } from './types'
+
+type LearningEntry = Omit<VocabViewItem, 'hasNote'>
 
 export const LEARNING_LABELS: Record<LearningStage, string> = {
   unseen: '未自测', fragile: '待巩固', learning: '学习中', developing: '逐渐稳定', stable: '较稳固'
@@ -18,7 +20,7 @@ export function riskLabel(learning: LearningSummary): string {
   if (learning.risk === null) return '风险暂无估计'
   return `风险${learning.risk <= 0.1 ? '低' : learning.risk <= 0.25 ? '中' : '高'}`
 }
-export function learningTooltip(entry: VocabViewEntry): string {
+export function learningTooltip(entry: LearningEntry): string {
   const m = entry.learning
   return [entry.word, m.unavailable ? '学习记录暂不可用' : LEARNING_LABELS[m.stage], riskLabel(m),
     m.hasReview ? `已自测 ${m.reviewCount} 次${m.limitedEvidence ? ' · 初步估计' : ''}` : '尚无自测记录',
@@ -26,7 +28,7 @@ export function learningTooltip(entry: VocabViewEntry): string {
     m.recall === null ? '' : `当前回忆率估计 ${Math.round(m.recall * 100)}%`,
     m.due ? '已到复习时间' : '', entry.brief].filter(Boolean).join(' · ')
 }
-export function compareVocabView(a: VocabViewEntry, b: VocabViewEntry, sortBy: VocabSortBy): number {
+export function compareVocabView(a: LearningEntry, b: LearningEntry, sortBy: VocabSortBy): number {
   const alpha = () => a.word.toLowerCase().localeCompare(b.word.toLowerCase(), 'en') || a.id - b.id
   if (sortBy === 'alpha') return alpha()
   if (sortBy === 'time') return b.createdAt - a.createdAt || b.id - a.id
@@ -43,7 +45,7 @@ export function compareVocabView(a: VocabViewEntry, b: VocabViewEntry, sortBy: V
 }
 
 /** 字号是有界视觉权重，不是0–100的“掌握分数”；固定尺度避免搜索后无故变大。 */
-export function cloudFontSize(entry: VocabViewEntry, metric: CloudMetric): number {
+export function cloudFontSize(entry: LearningEntry, metric: CloudMetric): number {
   if (metric === 'count') return Math.round(14 + 24 * Math.min(1, Math.log1p(Math.max(0, entry.count)) / Math.log(65)))
   const memory = entry.learning
   if (memory.stage === 'unseen' || memory.stabilityDays === null) return 18

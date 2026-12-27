@@ -70,26 +70,22 @@ async function snapshot(name) {
 }
 async function main() {
   const SQL = await require(path.join(repo,'node_modules/sql.js'))({ wasmBinary: fs.readFileSync(path.join(repo,'node_modules/sql.js/dist/sql-wasm.wasm')) })
-  const db = new SQL.Database()
-  db.run(`CREATE TABLE vocabulary (id INTEGER PRIMARY KEY AUTOINCREMENT, word TEXT NOT NULL, word_lower TEXT NOT NULL UNIQUE, phonetic TEXT NOT NULL DEFAULT '',pos TEXT NOT NULL DEFAULT '',brief TEXT NOT NULL DEFAULT '',detail TEXT NOT NULL DEFAULT '',note TEXT NOT NULL DEFAULT '',status TEXT NOT NULL DEFAULT 'ready',context_sentence TEXT NOT NULL DEFAULT '',fail_reason TEXT NOT NULL DEFAULT '',created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,count INTEGER NOT NULL DEFAULT 1,sources TEXT NOT NULL DEFAULT '[]');
-    CREATE TABLE recommendation_analysis (entry_id INTEGER PRIMARY KEY,fingerprint TEXT NOT NULL,payload TEXT NOT NULL);
-    CREATE TABLE recommendation_candidates (id TEXT PRIMARY KEY,word_lower TEXT NOT NULL UNIQUE,payload TEXT NOT NULL,created_at INTEGER NOT NULL);
-    CREATE TABLE recommendation_history (word_lower TEXT PRIMARY KEY,kind TEXT NOT NULL DEFAULT '',topic TEXT NOT NULL DEFAULT 'general',updated_at INTEGER NOT NULL DEFAULT 0,shown_at INTEGER NOT NULL DEFAULT 0,looked_up_at INTEGER NOT NULL DEFAULT 0,feedback_word TEXT NOT NULL DEFAULT '');
-    CREATE TABLE recommendation_state (id INTEGER PRIMARY KEY,payload TEXT NOT NULL);
-    CREATE TABLE review_cards (entry_id INTEGER PRIMARY KEY,payload TEXT NOT NULL);
-    CREATE TABLE review_sessions (id TEXT PRIMARY KEY,status TEXT NOT NULL,payload TEXT NOT NULL);
-    CREATE TABLE review_events (id TEXT PRIMARY KEY,session_id TEXT NOT NULL,question_id TEXT NOT NULL,entry_id INTEGER NOT NULL,payload TEXT NOT NULL,reverted INTEGER NOT NULL DEFAULT 0);
-    CREATE UNIQUE INDEX idx_review_events_question ON review_events(session_id,question_id) WHERE reverted=0;
-    CREATE INDEX idx_review_events_entry ON review_events(entry_id);
-    PRAGMA user_version=5;`)
+  // Build the same schema used by both hosts. Only legacy migration tests
+  // should keep their own intentionally historical schema fixtures.
+  const schemaFile = path.join(profile, 'fixture-schema.cjs')
+  const { buildSync } = require(require.resolve('esbuild', { paths: [require.resolve('vite')] }))
+  buildSync({ entryPoints: [path.join(repo, 'src/shared/databaseSchema.ts')], outfile: schemaFile,
+    bundle: true, platform: 'node', format: 'cjs' })
+  const { DATABASE_VERSION, openVocabulary } = require(schemaFile)
+  const { db } = openVocabulary(SQL, null)
   const names = ['curiosity','elusive','resilience','nuance','perspective','testtarget','a'.repeat(160), 'a phrase that stays together',
     ...'serendipity wander cherish tranquil eloquent luminous ephemeral solitude harmony embrace subtle thrive wonder compassion ingenious nostalgia vivid venture whisper bloom dawn grace insight delight courage sustain reveal ponder reflect coherent feasible reliable concise efficient robust scalable constraint adapt clarify derive explore discover observe perceive glimpse'.split(' ')]
   const all = [...names, ...Array.from({length:1000-names.length},(_,i)=>`bench-${i}`)]
   const now = Date.now(), scheduler = fsrs({ enable_fuzz: false })
   all.forEach((word,index) => {
     const id = index+1, display = index < names.length, kind = index === 5 || !display ? 0 : index % 5
-    db.run('INSERT INTO vocabulary (id,word,word_lower,pos,brief,detail,note,count,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
-      [id,word,word.toLowerCase(),'n.',`测试释义 ${word}`,'### 完整用法\n这是一条测试学习材料。',display?marker:'',display?1+index%30:1,now-index,now-index])
+    db.run('INSERT INTO vocabulary (id,word,word_lower,pos,brief,detail,note,count,created_at,updated_at,status) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+      [id,word,word.toLowerCase(),'n.',`测试释义 ${word}`,'### 完整用法\n这是一条测试学习材料。',display?marker:'',display?1+index%30:1,now-index,now-index,'ready'])
     if (!kind) return
     const age = kind === 4 ? 365*DAY : kind === 3 ? DAY : 0, reviewed = now-age
     const card = scheduler.next(createEmptyCard(new Date(reviewed)),new Date(reviewed),4).card
@@ -160,6 +156,15 @@ async function main() {
     for (const mode of ['词云','分组','列表']) {
       await aria(mode+'视图'); win.setSize(340,420); await sleep(200)
       if(mode==='词云') await cloudReady()
+      if (mode !== '列表') {
+        const marker = mode === '词云' ? 'data-cloud-fallback' : 'data-group-word'
+        const wholeWord = await evaluate(marker => {
+          const span = document.querySelector('[' + marker + '="7"] span[lang=en]')
+          return span && span.textContent.length === 160 && span.clientHeight > 0 &&
+            span.scrollHeight <= span.clientHeight + 1 && span.scrollWidth <= span.clientWidth + 1
+        }, marker)
+        assert.ok(wholeWord, mode + ' must wrap the entire long word at minimum width')
+      }
       await snapshot(`${mode==='词云'?'cloud':mode==='分组'?'groups':'list'}-${dark?'dark':'light'}-340`)
     }
   }
@@ -199,7 +204,7 @@ async function main() {
   assert.ok(report.renderedWords.cloud<=150&&report.renderedWords.fallback<=60)
   await sleep(1000)
   const disk=new SQL.Database(fs.readFileSync(path.join(profile,'my-translate.db')))
-  assert.equal(disk.exec('PRAGMA user_version')[0].values[0][0],5)
+  assert.equal(disk.exec('PRAGMA user_version')[0].values[0][0],DATABASE_VERSION)
   assert.equal(disk.exec('PRAGMA integrity_check')[0].values[0][0],'ok')
   assert.equal(disk.exec('SELECT count(*) FROM vocabulary')[0].values[0][0],999)
   disk.close()

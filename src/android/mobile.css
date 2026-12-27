@@ -1,10 +1,28 @@
 /* Applied only by the Android entry point. */
 html[data-platform='android'] { overscroll-behavior: none; }
-[data-platform='android'] .h-screen { height: 100dvh; }
+[data-platform='android'] .h-screen { height: 100vh; height: 100dvh; }
 [data-platform='android'] body { font-family: system-ui, sans-serif; }
 [data-platform='android'] header.drag { height: 52px; -webkit-app-region: no-drag; }
 [data-platform='android'] header button { min-width: 44px; min-height: 44px; }
-[data-platform='android'] nav[aria-label='主导航'] { height: 64px; }
+@media (max-width: 767px) {
+  [data-platform='android'] nav[aria-label='主导航'] { height: 64px; }
+}
+[data-platform='android'] .segment button { min-height: 40px; }
+[data-platform='android'] button.h-9, [data-platform='android'] select { min-height: 40px; }
 [data-platform='android'] input, [data-platform='android'] textarea { font-size: 16px; }
 [data-platform='android'] button[data-word-index] { min-height: 40px; }
-[data-platform='android'] [role='dialog'] { max-height: 90dvh; overflow-y: auto; }
+[data-platform='android'] [role='dialog'] { max-height: 90vh; max-height: 90dvh; overflow-y: auto; }
+
+/* Before Chromium 84, keep cards and touch targets apart without changing grid gutters. */
+[data-flex-gap='legacy'] .page-shell > * + * { margin-top: 14px; }
+[data-flex-gap='legacy'] header.drag > div > * + * { margin-left: 6px; }
+[data-flex-gap='legacy'] .nav-action > span { margin-bottom: 4px; }
+[data-flex-gap='legacy'] .segment > button + button { margin-left: 4px; }
+[data-flex-gap='legacy'] .flex:not(.flex-col)[class*='gap-'] > * + *:not([class*='ml-']) { margin-left: 5px; }
+[data-flex-gap='legacy'] .flex.flex-col[class*='gap-'] > * + *:not([class*='mt-']) { margin-top: 6px; }
+[data-flex-gap='legacy'] button[class*='flex'][class*='gap-']:not(.flex-col) > svg {
+  margin-inline: 3px;
+}
+[data-flex-gap='legacy'] .dictionary-prose h3 { font-weight: 600; margin: 1.25rem 0 .375rem; }
+[data-flex-gap='legacy'] .dictionary-prose p { line-height: 1.75; margin-block: .5rem; }
+[data-flex-gap='legacy'] .dictionary-prose ul { list-style: disc; padding-left: 1.25rem; }

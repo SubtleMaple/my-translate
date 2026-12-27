@@ -3,20 +3,18 @@ import { useSettingsStore } from '@/stores/settingsStore'
 
 type ToasterProps = React.ComponentProps<typeof Sonner>
 
-/**
- * shadcn/ui 风格的 sonner 封装（不依赖 next-themes，
- * 主题由 uiStore 通过 document.documentElement 的 .dark class 控制）
- */
+/** 极简模式只占用工具栏下面的状态行，留出正文和输入光标。 */
 function Toaster({ ...props }: ToasterProps) {
   const minimal = useSettingsStore((s) => s.settings.ui.minimal)
+  const offset = minimal ? { top: window.api.platform === 'android' ? 89 : 73, right: 6 } : 72
   return (
     <Sonner
-      position="bottom-center"
-       offset={minimal ? 8 : 72}
-       mobileOffset={minimal ? 8 : 72}
+      position={minimal ? 'top-right' : 'bottom-center'}
+      offset={offset}
+      mobileOffset={offset}
       duration={2400}
       visibleToasts={1}
-      className="toaster group"
+      className={minimal ? 'toaster group compact-toasts' : 'toaster group'}
       toastOptions={{
         // Informational notices must not intercept rapid add/copy/navigation clicks.
         style: { pointerEvents: 'none' },

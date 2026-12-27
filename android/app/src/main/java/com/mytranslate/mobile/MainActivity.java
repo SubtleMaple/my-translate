@@ -11,7 +11,6 @@ import android.os.Bundle;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.AtomicFile;
-import android.util.Base64;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
@@ -26,9 +25,7 @@ import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
-import javax.net.ssl.HttpsURLConnection;
 import java.io.*;
-import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.security.MessageDigest;
@@ -41,10 +38,8 @@ public final class MainActivity extends Activity {
   private WebView ui, service;
   private TextView loading;
   private boolean ready, destroyed;
-  private final ExecutorService network = Executors.newFixedThreadPool(4);
-  private final Map<String, HttpsURLConnection> connections = new ConcurrentHashMap<>();
-  private final Set<String> cancelled = ConcurrentHashMap.newKeySet();
-  private final Map<String, Future<?>> jobs = new ConcurrentHashMap<>();
+  private final ModelNetwork models = new ModelNetwork(json -> evaluate(service, "receiveNetwork", json));
+  private final ExecutorService exports = Executors.newSingleThreadExecutor();
   private JSONObject exportRequest;
   private android.webkit.ValueCallback<Uri[]> corpusSelection;
   private SecretKey storageKey;
@@ -98,8 +93,15 @@ public final class MainActivity extends Activity {
       @Override public boolean onShowFileChooser(WebView view, android.webkit.ValueCallback<Uri[]> callback, FileChooserParams params) {
         if (backend || view != ui || corpusSelection != null) { callback.onReceiveValue(null); return true; }
         corpusSelection = callback;
+        boolean json = false;
+        for (String type : params.getAcceptTypes()) {
+          if ("application/json".equalsIgnoreCase(type) || ".json".equalsIgnoreCase(type)) json = true;
+        }
+        String[] types = json
+          ? new String[]{"application/json", "text/plain", "application/octet-stream"}
+          : new String[]{"text/*", "application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/octet-stream"};
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
-          .putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"text/*", "application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/octet-stream"});
+          .putExtra(Intent.EXTRA_MIME_TYPES, types);
         try { startActivityForResult(intent, 11); }
         catch (android.content.ActivityNotFoundException e) { corpusSelection = null; callback.onReceiveValue(null); }
         return true;
@@ -150,7 +152,9 @@ public final class MainActivity extends Activity {
     return new WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", Collections.emptyMap(), new ByteArrayInputStream(new byte[0]));
   }
   private void evaluate(WebView view, String function, String json) {
-    runOnUiThread(() -> { if (!destroyed) view.evaluateJavascript("window." + function + "(" + json + ")", null); });
+    // The payload is always data, even when it contains user text or imported object keys.
+    String argument = json.isEmpty() ? "" : "JSON.parse(" + JSONObject.quote(json) + ")";
+    runOnUiThread(() -> { if (!destroyed) view.evaluateJavascript("window." + function + "(" + argument + ")", null); });
   }
   private void showFatal(String message) {
     runOnUiThread(() -> { loading.setVisibility(android.view.View.VISIBLE); loading.setText("启动失败：" + message + "\n请尝试更新系统 WebView 后重新打开。请勿卸载或清除应用数据。"); });
@@ -159,7 +163,11 @@ public final class MainActivity extends Activity {
     @JavascriptInterface public void post(String raw) {
       try {
         JSONObject request = new JSONObject(raw);
-        if (raw.length() > 1024 * 1024 || !request.has("id") || !request.has("channel") || !request.has("args")) return;
+        if (!request.has("id") || !request.has("channel") || !request.has("args")) return;
+        if (raw.length() > 1024 * 1024) {
+          evaluate(ui, "receiveHost", object("id", request.getString("id"), "error", "单次传输过大，请分段处理").toString());
+          return;
+        }
         if (!ready) { evaluate(ui, "receiveHost", object("id", request.getString("id"), "error", "服务尚未就绪，请重试").toString()); return; }
         evaluate(service, "invokeService", request.toString());
       } catch (Exception ignored) { }
@@ -222,25 +230,18 @@ public final class MainActivity extends Activity {
       try {
         JSONObject message = new JSONObject(raw);
         if (message.optBoolean("ready")) {
-          runOnUiThread(() -> { ready = true; loading.setVisibility(android.view.View.GONE); ui.loadUrl(ORIGIN + "/ui/android/index.html"); });
+          runOnUiThread(() -> {
+            ready = true;
+            loading.setVisibility(android.view.View.GONE);
+            String label = getPackageName().endsWith(".preview") ? "#preview" : "";
+            ui.loadUrl(ORIGIN + "/ui/android/index.html" + label);
+          });
         } else if (message.has("fatal")) showFatal(message.getString("fatal"));
         else evaluate(ui, "receiveHost", message.toString());
       } catch (Exception ignored) { }
     }
-    @JavascriptInterface public void request(String raw) {
-      try {
-        JSONObject request = new JSONObject(raw); String id = request.getString("id");
-        FutureTask<Void> job = new FutureTask<>(() -> { performRequest(request); return null; });
-        jobs.put(id, job); network.execute(job);
-      } catch (Exception ignored) { }
-    }
-    @JavascriptInterface public void cancel(String id) {
-      cancelled.add(id);
-      HttpsURLConnection connection = connections.remove(id);
-      // Cancellation must not queue behind four blocked network reads.
-      if (connection != null) new Thread(connection::disconnect, "cancel-model-request").start();
-      Future<?> job = jobs.remove(id); if (job != null) job.cancel(true);
-    }
+    @JavascriptInterface public void request(String raw) { models.request(raw); }
+    @JavascriptInterface public void cancel(String id) { models.cancel(id); }
     @JavascriptInterface public void exportFile(String raw) {
       runOnUiThread(() -> {
         try {
@@ -252,47 +253,6 @@ public final class MainActivity extends Activity {
           startActivityForResult(intent, 10);
         } catch (Exception e) { exportRequest = null; evaluate(service, "receiveExport", object("status", "error", "message", "无法打开系统保存窗口").toString()); }
       });
-    }
-  }
-  private void packet(String id, String type, Object... fields) {
-    JSONObject packet = object("id", id, "type", type);
-    try { for (int i = 0; i < fields.length; i += 2) packet.put((String)fields[i], fields[i + 1]); }
-    catch (Exception e) { return; }
-    if (!cancelled.contains(id)) evaluate(service, "receiveNetwork", packet.toString());
-  }
-  private void performRequest(JSONObject request) {
-    String id = request.optString("id"); HttpsURLConnection connection = null;
-    try {
-      URL url = new URL(request.getString("url"));
-      if (!"https".equals(url.getProtocol()) || url.getUserInfo() != null) throw new IOException("模型地址必须使用 HTTPS");
-      if (cancelled.contains(id)) return;
-      connection = (HttpsURLConnection)url.openConnection(); connections.put(id, connection);
-      connection.setInstanceFollowRedirects(false);
-      connection.setConnectTimeout(15000); connection.setReadTimeout(120000);
-      connection.setRequestMethod("POST"); connection.setDoOutput(true);
-      JSONObject headers = request.getJSONObject("headers");
-      Iterator<String> keys = headers.keys();
-      while (keys.hasNext()) { String key = keys.next(); connection.setRequestProperty(key, headers.getString(key)); }
-      connection.setRequestProperty("Accept-Encoding", "identity");
-      byte[] body = request.getString("body").getBytes(StandardCharsets.UTF_8);
-      connection.setFixedLengthStreamingMode(body.length);
-      try (OutputStream output = connection.getOutputStream()) { output.write(body); }
-      int status = connection.getResponseCode();
-      if (status >= 300 && status < 400) throw new IOException("接口发生重定向，请直接填写最终 HTTPS 地址");
-      packet(id, "headers", "status", status);
-      InputStream input = status >= 400 ? connection.getErrorStream() : connection.getInputStream();
-      if (input != null) try (InputStream stream = input) {
-        byte[] buffer = new byte[8192]; int count; long total = 0;
-        while (!cancelled.contains(id) && (count = stream.read(buffer)) != -1) {
-          total += count; if (total > 16 * 1024 * 1024) throw new IOException("响应内容过大");
-          packet(id, "chunk", "data", Base64.encodeToString(buffer, 0, count, Base64.NO_WRAP));
-        }
-      }
-      packet(id, "end");
-    } catch (Exception e) {
-      packet(id, "error", "message", e instanceof IOException && e.getMessage() != null && (e.getMessage().startsWith("模型地址") || e.getMessage().startsWith("接口发生") || e.getMessage().startsWith("响应内容")) ? e.getMessage() : "无法连接模型服务，请检查网络、HTTPS 地址和手机代理设置");
-    } finally {
-      if (connection != null) connection.disconnect(); connections.remove(id); jobs.remove(id); cancelled.remove(id);
     }
   }
   @Override protected void onActivityResult(int code, int result, Intent data) {
@@ -308,7 +268,7 @@ public final class MainActivity extends Activity {
     JSONObject request = exportRequest; exportRequest = null;
     if (result != RESULT_OK || data == null || data.getData() == null) { evaluate(service, "receiveExport", object("status", "cancelled").toString()); return; }
     Uri uri = data.getData();
-    network.execute(() -> {
+    exports.execute(() -> {
       try (OutputStream output = getContentResolver().openOutputStream(uri, "wt")) {
         if (output == null) throw new IOException();
         output.write(request.getString("content").getBytes(StandardCharsets.UTF_8)); output.flush();
@@ -318,15 +278,19 @@ public final class MainActivity extends Activity {
   }
   @Override protected void onPause() { if (ready) evaluate(service, "flushStorage", ""); super.onPause(); }
   @Override public void onBackPressed() {
-    ui.evaluateJavascript("document.querySelector('[role=\"dialog\"]') !== null", result -> {
-      if ("true".equals(result)) ui.evaluateJavascript("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))", null);
-      else new AlertDialog.Builder(this).setMessage("返回桌面？阅读记录已保存在本机。")
+    // Query and dismiss the top layer in one WebView task. Radix owns the
+    // focus stack so one Back closes a select before its enclosing dialog.
+    ui.evaluateJavascript("(()=>{if(!document.querySelector('[role=dialog],[role=listbox]'))return false;" +
+      "(document.activeElement||document).dispatchEvent(new KeyboardEvent('keydown'," +
+      "{key:'Escape',code:'Escape',bubbles:true,cancelable:true}));return true})()", result -> {
+      if (destroyed || isFinishing() || "true".equals(result)) return;
+      new AlertDialog.Builder(this).setMessage("返回桌面？尚未保存的内容可能丢失。")
         .setPositiveButton("返回桌面", (dialog, which) -> moveTaskToBack(true)).setNegativeButton("继续阅读", null).show();
     });
   }
   @Override protected void onDestroy() {
     destroyed = true;
-    for (HttpsURLConnection connection : connections.values()) connection.disconnect();
-    network.shutdownNow(); ui.destroy(); service.destroy(); super.onDestroy();
+    models.close();
+    exports.shutdownNow(); ui.destroy(); service.destroy(); super.onDestroy();
   }
 }

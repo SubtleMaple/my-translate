@@ -1,0 +1,11 @@
+# 可并存的验证包。安装目录、快捷方式和 Electron 数据目录都与正式应用隔离。
+extends: ./electron-builder.yml
+appId: com.mytranslate.app.preview
+productName: My Translate Preview
+extraMetadata:
+  name: my-translate-preview
+  productName: My Translate Preview
+directories:
+  output: release/reading-workspace/windows
+nsis:
+  shortcutName: My Translate Preview

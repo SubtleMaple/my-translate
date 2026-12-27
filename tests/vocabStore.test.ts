@@ -2,11 +2,12 @@ import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
 import { useVocabStore } from '../src/renderer/src/stores/vocabStore'
 import { useSettingsStore } from '../src/renderer/src/stores/settingsStore'
-import type { VocabViewEntry, VocabViewQuery, VocabViewData } from '../src/shared/types'
+import type { VocabViewItem, VocabViewQuery, VocabViewData } from '../src/shared/types'
 import { learningSummary } from '../src/main/services/vocabViewService'
 import { useReviewStore } from '../src/renderer/src/stores/reviewStore'
 import { useUiStore } from '../src/renderer/src/stores/uiStore'
 import { DEFAULT_SETTINGS } from '../src/shared/types'
+import { settingsView } from '../src/shared/settingsView'
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -14,7 +15,7 @@ function deferred<T>() {
   const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej })
   return { promise, resolve, reject }
 }
-const word = (id: number): VocabViewEntry => ({ id, word: `word-${id}`, phonetic: '', pos: '', brief: '', detail: '', note: '', status: 'ready', contextSentence: '', failReason: '', count: 1, createdAt: 0, updatedAt: 0, learning: learningSummary(null, undefined, 0) })
+const word = (id: number): VocabViewItem => ({ id, word: `word-${id}`, phonetic: '', pos: '', brief: '', hasNote: false, status: 'ready', count: 1, createdAt: 0, updatedAt: 0, learning: learningSummary(null, undefined, 0) })
 const page = (id: number): VocabViewData => ({ entries: [word(id)], evaluatedAt: id, stageCounts: { unseen: 1, fragile: 0, learning: 0, developing: 0, stable: 0 }, matchedCount: 1 })
 
 test('生词查询：乱序、防抖窗口、排序、失败重试', async () => {
@@ -76,7 +77,7 @@ test('生词查询：乱序、防抖窗口、排序、失败重试', async () =>
 
 test('视图/词云偏好保存与失败回退；筛选快照乱序不覆盖；学习通知只刷新可见词库', async () => {
   const store = useVocabStore.getState
-  useSettingsStore.setState({ settings: structuredClone(DEFAULT_SETTINGS) })
+  useSettingsStore.setState({ settings: settingsView(structuredClone(DEFAULT_SETTINGS)) })
   useVocabStore.setState({ learningFilter: 'all', loading: false, expandedId: 3 })
   let failSettings = false, reads = 0, off = 0
   let reviewChanged!: () => void, vocabChanged!: () => void

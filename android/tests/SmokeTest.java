@@ -17,8 +17,14 @@ public final class SmokeTest extends Instrumentation {
   private Activity activity;
   private WebView ui, service;
   private String phase;
+  private String captureFolder;
   private final StringBuilder report = new StringBuilder();
-  @Override public void onCreate(Bundle args) { super.onCreate(args); phase = args == null ? "full" : args.getString("phase", "full"); start(); }
+  @Override public void onCreate(Bundle args) {
+    super.onCreate(args);
+    phase = args == null ? "full" : args.getString("phase", "full");
+    captureFolder = args == null ? null : args.getString("captures");
+    start();
+  }
   private String evaluate(WebView web, String js) throws Exception {
     CountDownLatch latch = new CountDownLatch(1); String[] result = {null};
     runOnMainSync(() -> web.evaluateJavascript(js, value -> { result[0] = value; latch.countDown(); }));
@@ -36,15 +42,23 @@ public final class SmokeTest extends Instrumentation {
     throw new Exception("Async check timeout: " + js);
   }
   private void check(String name, String js) throws Exception { async(js); report.append("PASS ").append(name).append('\n'); }
+  private void pressBack() {
+    long time = android.os.SystemClock.uptimeMillis();
+    getUiAutomation().injectInputEvent(new android.view.KeyEvent(time,time,android.view.KeyEvent.ACTION_DOWN,android.view.KeyEvent.KEYCODE_BACK,0),true);
+    getUiAutomation().injectInputEvent(new android.view.KeyEvent(time,time,android.view.KeyEvent.ACTION_UP,android.view.KeyEvent.KEYCODE_BACK,0),true);
+  }
   private void click(String name) throws Exception {
     evaluate(ui, "[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===" + JSONObject.quote(name) + ").click()"); Thread.sleep(300);
-    if (name.equals("生词本") || name.equals("设置") || name.equals("翻译") || name.equals("查词")) {
-      String expected = name.equals("生词本") ? "生词本" : name.equals("设置") ? "你的阅读空间" : name.equals("查词") ? "一词，一次发现" : "读懂，再记住";
-      check("navigate " + name, "for(let i=0;i<100&&document.querySelector('h1')?.textContent!=="+JSONObject.quote(expected)+";i++)await new Promise(r=>setTimeout(r,50));if(document.querySelector('h1')?.textContent!=="+JSONObject.quote(expected)+")throw Error('navigation');return true");
+    if (name.equals("生词本") || name.equals("设置") || name.equals("翻译") || name.equals("查词") || name.equals("学习")) {
+      String expected = name.equals("生词本") ? "vocab" : name.equals("设置") ? "settings" : name.equals("查词") ? "lookup" : name.equals("学习") ? "study" : "translate";
+      check("navigate " + name, "for(let i=0;i<100;i++){if(document.querySelector('main')?.dataset.view==="+JSONObject.quote(expected)+"&&document.querySelector('h1'))return true;await new Promise(r=>setTimeout(r,50))}throw Error('navigation')");
     }
   }
   private void recommendationsSettled(int remaining) throws Exception {
     async("for(let i=0;i<150;i++){const page=await api.getRecommendations({allowGenerate:false});if(page.remainingCount==="+remaining+"&&page.batchSize===10&&document.querySelectorAll('[data-recommendation-word]').length==="+Math.min(3,remaining)+"&&![...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='取消推荐'))return true;await new Promise(r=>setTimeout(r,100));}throw Error('recommendations not ready: '+document.body.innerText)");
+  }
+  private void corpusToolsReady() throws Exception {
+    check("corpus tools enabled", "for(let i=0;i<140;i++){if(document.querySelector('select[aria-label=语料筛选模式]:enabled'))return true;await new Promise(r=>setTimeout(r,80))}throw Error(document.body.innerText)");
   }
   private void assertRecommendationGroup(String name, int remaining) throws Exception {
     recommendationsSettled(remaining);
@@ -55,13 +69,36 @@ public final class SmokeTest extends Instrumentation {
     check(name, "const before=window.__keptRecommendations;const page=await api.getRecommendations();if(page.remainingCount!=="+remaining+"||page.batchSize!==10)throw Error('queue consumption count');if(JSON.stringify(page.items.slice(0,2).map(x=>x.id))!==JSON.stringify(before.slice(1).map(x=>x.id)))throw Error('unconsumed cards changed order');window.__consumedIds.push(before[0].id);window.__firstBatchWords.push(before[0].word);if(page.items.some(x=>window.__consumedIds.includes(x.id)))throw Error('consumed candidate returned');window.__keptRecommendations=page.items;const words=[...document.querySelectorAll('[data-recommendation-word]')].map(e=>e.dataset.recommendationWord);if(JSON.stringify(words)!==JSON.stringify(page.items.map(x=>x.word)))throw Error('replacement cards differ');return true");
   }
   private void screenshot(String name) throws Exception {
+    // DOM completion can precede a composited frame on software-rendered emulators.
+    async("await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))));return true");
     CountDownLatch painted = new CountDownLatch(1);
     runOnMainSync(() -> ui.postVisualStateCallback(0, new WebView.VisualStateCallback() { public void onComplete(long id) { painted.countDown(); } }));
-    painted.await(5, TimeUnit.SECONDS);
-    Thread.sleep(700);
+    if (!painted.await(10, TimeUnit.SECONDS)) throw new Exception("Frame not painted: " + name);
+    Thread.sleep(800);
     Bitmap bitmap = getUiAutomation().takeScreenshot();
-    try (FileOutputStream output = new FileOutputStream(new File(getTargetContext().getExternalFilesDir(null), name + ".png"))) { bitmap.compress(Bitmap.CompressFormat.PNG, 100, output); }
-    bitmap.recycle();
+    for (int attempt=0;attempt<5;attempt++) {
+      Thread.sleep(300);
+      Bitmap next = getUiAutomation().takeScreenshot();
+      boolean stable = next.sameAs(bitmap);
+      bitmap.recycle();
+      bitmap = next;
+      if (stable) break;
+    }
+    try (OutputStream output = captureOutput(name)) { bitmap.compress(Bitmap.CompressFormat.PNG, 100, output); }
+    finally { bitmap.recycle(); }
+  }
+  private OutputStream captureOutput(String name) throws Exception {
+    // Some Android 11 images do not allow adb pull from Android/data.
+    // Store only this test's synthetic screenshots in a new Pictures folder.
+    if (android.os.Build.VERSION.SDK_INT == 30 && captureFolder != null && captureFolder.matches("ReadingQA-[a-f0-9]{32}")) {
+      android.content.ContentValues values = new android.content.ContentValues();
+      values.put("_display_name", name + ".png"); values.put("mime_type", "image/png");
+      values.put("relative_path", "Pictures/" + captureFolder);
+      android.content.ContentResolver resolver = getTargetContext().getContentResolver();
+      android.net.Uri target = resolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+      return resolver.openOutputStream(target);
+    }
+    return new FileOutputStream(new File(getTargetContext().getExternalFilesDir(null), name + ".png"));
   }
   private android.view.accessibility.AccessibilityNodeInfo waitPicker() throws Exception {
     long deadline = System.currentTimeMillis() + 15000;
@@ -72,8 +109,77 @@ public final class SmokeTest extends Instrumentation {
     }
     throw new Exception("Document picker did not open");
   }
+  private void tapWebView(String coordinates) throws Exception {
+    org.json.JSONArray point = new org.json.JSONArray(coordinates);
+    int[] offset = new int[2]; runOnMainSync(() -> ui.getLocationOnScreen(offset));
+    long time = android.os.SystemClock.uptimeMillis();
+    for (int action : new int[]{0,1}) {
+      android.view.MotionEvent event = android.view.MotionEvent.obtain(time, android.os.SystemClock.uptimeMillis(), action, offset[0]+(float)point.getDouble(0), offset[1]+(float)point.getDouble(1), 0);
+      event.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN); sendPointerSync(event); event.recycle();
+    }
+  }
+  private void testFilterBack() throws Exception {
+    tapWebView(async("const t=document.querySelector('[aria-label=学习状态筛选]');const r=t.getBoundingClientRect();return JSON.stringify([(r.x+r.width/2)*devicePixelRatio,(r.y+r.height/2)*devicePixelRatio])"));
+    check("open learning filter by touch", "for(let i=0;i<80;i++){if(document.querySelector('[role=listbox] [role=option]'))return true;await new Promise(r=>setTimeout(r,50))}throw Error('filter not open')");
+    Thread.sleep(300);
+    pressBack();
+    check("Back closes filter and returns focus", "for(let i=0;i<80;i++){if(!document.querySelector('[role=listbox]')&&document.hasFocus()&&document.activeElement?.getAttribute('aria-label')==='学习状态筛选')return true;await new Promise(r=>setTimeout(r,50))}throw Error(JSON.stringify({open:!!document.querySelector('[role=listbox]'),focused:document.hasFocus(),tag:document.activeElement?.tagName,label:document.activeElement?.getAttribute('aria-label')}))");
+  }
+  private void chooseDocument(String label, String name, android.net.Uri uri, boolean useProvider) throws Exception {
+      // Exercise the granted content URI directly on older system picker versions too.
+      android.content.IntentFilter filter = new android.content.IntentFilter(Intent.ACTION_OPEN_DOCUMENT);
+      filter.addCategory(Intent.CATEGORY_OPENABLE);
+      filter.addDataType("*/*");
+      ActivityMonitor provider = useProvider
+        ? addMonitor(filter, new ActivityResult(Activity.RESULT_OK, new Intent().setData(uri)), true) : null;
+      // Use a real tap so the WebView grants the file chooser a user gesture.
+      String coordinates = async("const b=[...document.querySelectorAll('button')].find(e=>e.textContent.includes(" + JSONObject.quote(label) + "));b.scrollIntoView({block:'center'});const r=b.getBoundingClientRect();return JSON.stringify([(r.x+r.width/2)*devicePixelRatio,(r.y+r.height/2)*devicePixelRatio])");
+      tapWebView(coordinates);
+      if (provider == null) selectDocument(name);
+      else {
+        for (int i=0;i<40 && provider.getHits()==0;i++) Thread.sleep(100);
+        removeMonitor(provider);
+        if (provider.getHits() != 1) throw new Exception("Document picker not invoked");
+      }
+  }
+  private void importVocabulary() throws Exception {
+    String name = "v" + (System.currentTimeMillis() % 1000000) + ".json";
+    android.content.ContentValues values = new android.content.ContentValues();
+    values.put("_display_name", name); values.put("mime_type", "application/json");
+    android.content.ContentResolver resolver = getTargetContext().getContentResolver();
+    android.net.Uri uri = resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+    try {
+      StringBuilder note = new StringBuilder();
+      for (int i=0;i<40000;i++) note.append("🌊");
+      JSONObject entry = new JSONObject().put("word", "harbor").put("id", 999).put("status", "pending")
+        .put("createdAt", 1000).put("updatedAt", 2000).put("count", 3).put("sources", new org.json.JSONArray())
+        .put("contextSentence", "A sheltered harbor.").put("pos", "n.").put("phonetic", "")
+        .put("detail", "").put("brief", "港湾").put("failReason", "").put("note", note.toString());
+      JSONObject doc = new JSONObject().put("schemaVersion", 1)
+        .put("application", new JSONObject().put("name", "My Translate").put("version", "0.3.0"))
+        .put("timestampUnit", "unix-milliseconds").put("entryCount", 2)
+        .put("selectionOffsets", new JSONObject().put("unit", "UTF-16 code units").put("startInclusive", true).put("endExclusive", true))
+        .put("entries", new org.json.JSONArray().put(entry).put(entry));
+      try (OutputStream output = resolver.openOutputStream(uri)) { output.write(doc.toString().getBytes(StandardCharsets.UTF_8)); }
+      click("设置");
+      String preview = "for(let i=0;i<100;i++){const d=document.querySelector('[role=dialog]');if(d?.innerText.includes('将新增 1 个，跳过 1 个重复词')&&!(await api.listVocab()).length)return true;await new Promise(r=>setTimeout(r,100))}throw Error(document.body.innerText)";
+      chooseDocument("选择 JSON 词库", name, uri, false);
+      check("preview JSON through system picker", preview);
+      click("取消");
+      check("cancel JSON import without writes", "for(let i=0;i<60;i++){if(!document.querySelector('[role=dialog]')&&!(await api.listVocab()).length)return true;await new Promise(r=>setTimeout(r,100))}throw Error('cancel import')");
+      chooseDocument("选择 JSON 词库", name, uri, true);
+      check("preview JSON again from a granted content URI", preview);
+      screenshot("import-preview");
+      click("确认导入");
+      check("JSON chunks, duplicate, deferred detail and emoji", "for(let i=0;i<100;i++){const list=await api.listVocab();const item=list[0];if(list.length===1&&item.word==='harbor'&&item.status==='failed'&&item.count===3&&item.note==='🌊'.repeat(40000))return true;await new Promise(r=>setTimeout(r,100))}throw Error('imported vocabulary mismatch')");
+      check("update note larger than one RPC and read on demand",
+        "const item=(await api.listVocab())[0],note=' '+'🌊'.repeat(530000)+'  ';await api.updateVocabNote(item.id,note);" +
+        "const page=await api.queryVocabView({});if(page.entries.length!==1||!page.entries[0].hasNote||'note' in page.entries[0])throw Error('full note in list');" +
+        "const full=await api.getVocabViewEntry(item.id);if(full.entry.note!==note)throw Error('long note changed');return true");
+    } finally { resolver.delete(uri, null, null); }
+  }
   private void importCorpusPdf() throws Exception {
-    String name = "corpus-" + System.currentTimeMillis() + ".pdf";
+    String name = "c" + (System.currentTimeMillis() % 1000000) + ".pdf";
     android.content.ContentValues values = new android.content.ContentValues();
     values.put("_display_name", name); values.put("mime_type", "application/pdf");
     android.content.ContentResolver resolver = getTargetContext().getContentResolver();
@@ -86,35 +192,17 @@ public final class SmokeTest extends Instrumentation {
         pdf.finishPage(page); pdf.writeTo(output);
       } finally { pdf.close(); }
       click("查词");
+      corpusToolsReady();
       if ("corpus-ai".equals(phase)) {
-        check("select AI corpus screening", "const s=document.querySelector('select');s.value='ai';s.dispatchEvent(new Event('change',{bubbles:true}));for(let i=0;i<50;i++){if((await api.getRecommendations({allowGenerate:false})).corpusMode==='ai')return true;await new Promise(r=>setTimeout(r,100))}throw Error('mode')");
+        check("select AI corpus screening", "const s=document.querySelector('select[aria-label=语料筛选模式]');s.value='ai';s.dispatchEvent(new Event('change',{bubbles:true}));for(let i=0;i<50;i++){if((await api.getRecommendations({allowGenerate:false})).corpusMode==='ai'&&!s.disabled&&s.value==='ai')return true;await new Promise(r=>setTimeout(r,100))}throw Error('mode '+document.body.innerText)");
       }
-      // Exercise the granted content URI directly on older system picker versions too.
-      android.content.IntentFilter filter = new android.content.IntentFilter(Intent.ACTION_OPEN_DOCUMENT);
-      filter.addCategory(Intent.CATEGORY_OPENABLE);
-      filter.addDataType("*/*");
-      ActivityMonitor provider = "corpus-provider".equals(phase)
-        ? addMonitor(filter, new ActivityResult(Activity.RESULT_OK, new Intent().setData(uri)), true) : null;
-      // Use a real tap so the WebView grants the file chooser a user gesture.
-      String coordinates = async("const b=[...document.querySelectorAll('button')].find(e=>e.textContent.includes('导入语料'));b.scrollIntoView({block:'center'});const r=b.getBoundingClientRect();return JSON.stringify([(r.x+r.width/2)*devicePixelRatio,(r.y+r.height/2)*devicePixelRatio])");
-      org.json.JSONArray point = new org.json.JSONArray(coordinates);
-      int[] offset = new int[2]; runOnMainSync(() -> ui.getLocationOnScreen(offset));
-      long time = android.os.SystemClock.uptimeMillis();
-      for (int action : new int[]{0,1}) {
-        android.view.MotionEvent event = android.view.MotionEvent.obtain(time, android.os.SystemClock.uptimeMillis(), action, offset[0]+(float)point.getDouble(0), offset[1]+(float)point.getDouble(1), 0);
-        event.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN); sendPointerSync(event); event.recycle();
-      }
-      if (provider == null) selectCorpusDocument(name);
-      else {
-        for (int i=0;i<40 && provider.getHits()==0;i++) Thread.sleep(100);
-        removeMonitor(provider);
-        if (provider.getHits() != 1) throw new Exception("Document picker not invoked");
-      }
+      chooseDocument("导入语料", name, uri, "corpus-provider".equals(phase));
       if ("corpus-ai".equals(phase)) {
         check("word review progress", "for(let i=0;i<100;i++){if(document.querySelector('progress'))return true;await new Promise(r=>setTimeout(r,50))}throw Error(document.body.innerText)");
       }
       check("PDF import and local batch", "for(let i=0;i<120;i++){const err=document.querySelector('[role=alert]');if(err)throw Error(err.innerText);const p=await api.getRecommendations({allowGenerate:false});if(p.corpusCount){const next=await api.getRecommendations({action:'refresh'});if(!next.items.some(x=>x.source==='corpus'&&x.word==='gravity'))throw Error('wrong PDF word');return true}if(p.items.some(x=>x.source==='corpus'&&x.word==='gravity'))return true;await new Promise(r=>setTimeout(r,100))}throw Error(document.body.innerText)");
       click("翻译"); click("查词");
+      corpusToolsReady();
       if ("corpus-ai".equals(phase)) {
         check("open preview", "document.querySelector('[aria-label=预览语料词]').click();await new Promise(r=>setTimeout(r,200));const d=document.querySelector('[role=dialog]');if(!d?.innerText.includes('gravity'))throw Error('preview');[...d.querySelectorAll('button')].find(b=>b.textContent==='关闭').click();return true");
         check("detail on tap", "[...document.querySelectorAll('button')].find(b=>b.getAttribute('aria-label')==='查询推荐词 gravity').click();for(let i=0;i<100;i++){if(document.querySelector('article h2')?.textContent==='gravity')return true;await new Promise(r=>setTimeout(r,100))}throw Error(document.body.innerText)");
@@ -131,6 +219,7 @@ public final class SmokeTest extends Instrumentation {
   private void reviewExistingWords() throws Exception {
     check("import local corpus", "await api.importCorpus([{word:'gravity',count:2},{word:'timber',count:1}],'local');return true");
     click("查词");
+    corpusToolsReady();
         check("screen local candidates and bulk delete in preview",
           "const wait=async f=>{for(let i=0;i<120;i++){if(f())return;await new Promise(r=>setTimeout(r,80))}throw Error(document.body.innerText)};" +
           "document.querySelector('[aria-label=预览语料词]').click();const dialog=()=>document.querySelector('[role=dialog]');" +
@@ -139,36 +228,71 @@ public final class SmokeTest extends Instrumentation {
           "await wait(()=>dialog().innerText.includes('1 个词的审校结果无效'));dialog().querySelector('[aria-label=全选所有页]').click();" +
           "await wait(()=>button('删除所选（2）'));button('删除所选（2）').click();await wait(()=>dialog().innerText.includes('暂无待推荐'));return true");
   }
-  private void selectCorpusDocument(String name) throws Exception {
+  private void selectDocument(String name) throws Exception {
     waitPicker(); Thread.sleep(650);
     boolean opened = false;
     for (int i=0;i<30 && !opened;i++) {
       android.view.accessibility.AccessibilityNodeInfo root = getUiAutomation().getRootInActiveWindow();
       if (root != null) for (android.view.accessibility.AccessibilityNodeInfo node : root.findAccessibilityNodeInfosByText(name)) {
         if (!name.contentEquals(node.getText() == null ? "" : node.getText())) continue;
-        android.graphics.Rect bounds = new android.graphics.Rect();
-        node.getBoundsInScreen(bounds);
-        if (bounds.isEmpty()) continue;
-        try (InputStream shell = new android.os.ParcelFileDescriptor.AutoCloseInputStream(
-            getUiAutomation().executeShellCommand("input tap " + bounds.centerX() + " " + bounds.centerY()))) {
-          while (shell.read() != -1) { /* Wait for the system tap. */ }
+        android.view.accessibility.AccessibilityNodeInfo item = node;
+        while (item != null && !item.isClickable() && !item.isFocusable()) item = item.getParent();
+        if (item != null && !item.isEnabled()) throw new Exception("System picker reports disabled document");
+        if (item != null && !item.isClickable() && item.isFocusable()
+            && item.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_FOCUS)) {
+          long start = android.os.SystemClock.uptimeMillis();
+          for (int action : new int[] { android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.ACTION_UP }) {
+            android.view.KeyEvent key = new android.view.KeyEvent(start, android.os.SystemClock.uptimeMillis(), action,
+              android.view.KeyEvent.KEYCODE_ENTER, 0, 0, android.view.KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, android.view.InputDevice.SOURCE_KEYBOARD);
+            if (!getUiAutomation().injectInputEvent(key, true)) throw new Exception("Document activation rejected");
+          }
+        } else if (item == null || !item.isClickable() || !item.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)) {
+          android.graphics.Rect bounds = new android.graphics.Rect();
+          (item == null ? node : item).getBoundsInScreen(bounds);
+          if (bounds.isEmpty()) continue;
+          long time = android.os.SystemClock.uptimeMillis();
+          for (int action : new int[]{0,1}) {
+            if (action == 1) Thread.sleep(75);
+            android.view.MotionEvent tap = android.view.MotionEvent.obtain(time, android.os.SystemClock.uptimeMillis(), action, bounds.centerX(), bounds.centerY(), 0);
+            tap.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+            try {
+              // The standard UI test driver can tap DocumentsUI. sendPointerSync is app-local.
+              if (!getUiAutomation().injectInputEvent(tap, true)) throw new Exception("Document selection tap rejected");
+            } finally { tap.recycle(); }
+          }
         }
-        opened = true; break;
+        for (int t=0;t<30;t++) {
+          Thread.sleep(100);
+          android.view.accessibility.AccessibilityNodeInfo active = getUiAutomation().getRootInActiveWindow();
+          if (active != null && getTargetContext().getPackageName().contentEquals(active.getPackageName())) {
+            opened = true;
+            break;
+          }
+        }
+        if (!opened && i>=2) throw new Exception("System picker did not return after selecting " + name);
+        break;
       }
       if (!opened) Thread.sleep(200);
     }
-    if (!opened) throw new Exception("PDF missing from system picker");
+    if (!opened) throw new Exception("Document missing from system picker");
   }
   @Override public void onStart() {
     Bundle results = new Bundle();
     try {
-      activity = startActivitySync(new Intent().setClassName("com.mytranslate.mobile", "com.mytranslate.mobile.MainActivity").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+      activity = startActivitySync(new Intent().setClassName(getTargetContext().getPackageName(), "com.mytranslate.mobile.MainActivity").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
       Field uiField = activity.getClass().getDeclaredField("ui"), serviceField = activity.getClass().getDeclaredField("service");
       uiField.setAccessible(true); serviceField.setAccessible(true); ui = (WebView)uiField.get(activity); service = (WebView)serviceField.get(activity);
       long deadline = System.currentTimeMillis() + 45000;
       while (!"true".equals(evaluate(ui, "!!document.querySelector('#source-text')"))) { if (System.currentTimeMillis() > deadline) throw new Exception("App startup: " + evaluate(service, "document.body.innerText")); Thread.sleep(150); }
       check("native API and viewport", "if(window.api.platform!=='android')throw Error('platform');if(document.documentElement.scrollWidth>innerWidth+1)throw Error('overflow');return true");
-      if ("corpus-ai".equals(phase) || "corpus-preview".equals(phase)) {
+      boolean preview = getTargetContext().getPackageName().endsWith(".preview");
+      check("package identity in title and toolbar", "const expected="+preview+";if(api.preview!==expected||document.title.includes('预览版')!==expected||document.querySelector('header.drag').innerText.includes('预览')!==expected)throw Error('preview identity');return true");
+      if ("navigation".equals(phase)) {
+        click("生词本");
+        testFilterBack();
+      } else if ("vocab-import".equals(phase)) {
+        importVocabulary();
+      } else if ("corpus-ai".equals(phase) || "corpus-preview".equals(phase)) {
         try (MockModel model = new MockModel(getContext())) {
           evaluate(ui, "window.__modelUrl="+JSONObject.quote(model.url()));
           check("configure isolated model", "await api.setSettings({llm:{type:'openai',openai:{baseURL:window.__modelUrl,apiKey:'synthetic-test-only',model:'android-test',thinking:'off'}}});return true");
@@ -194,6 +318,17 @@ public final class SmokeTest extends Instrumentation {
         check("OpenAI and Anthropic translation through UI RPC", "for(const type of ['openai','anthropic']){await api.setSettings({llm:{type,[type]:{baseURL:window.__modelUrl,apiKey:'synthetic-test-only',model:'android-test',thinking:'off'}}});await new Promise(async(resolve,reject)=>{const id=crypto.randomUUID();let text='';const off=api.onTranslateEvent(e=>{if(e.requestId!==id)return;if(e.type==='chunk')text+=e.delta;if(e.type==='error'){off();reject(Error(e.message))}if(e.type==='done'){off();text==='你好，世界。'?resolve():reject(Error('bad stream'))}});await api.translate(id,'Hello world');});}return true");
         check("lookup and save normalized word", "const result=await api.lookupWord('android-lookup','books');if(result.word!=='book')throw Error('normalize');await api.saveLookup(result.id);const words=await api.listVocab({});if(words[0].status!=='ready')throw Error('detail');await api.updateVocabNote(words[0].id,'Android persistent note');return true");
         check("real FSRS review, rating, undo and rerating", "let s=await api.startReview({mode:'random',size:1});const cmd=()=>({sessionId:s.id,questionId:s.question.id,revision:s.revision});s=await api.revealReview(cmd());s=await api.rateReview(cmd(),3);s=await api.undoReview(s.id,s.revision);s=await api.revealReview(cmd());s=await api.rateReview(cmd(),3);return true");
+        check("settings omit both API keys", "const s=await api.getSettings();for(const key of ['openai','anthropic'])if('apiKey' in s.llm[key]||!s.llm[key].hasApiKey)throw Error('settings exposure');return true");
+        click("学习");
+        check("learning overview counts one valid rating after undo", "const s=await api.studySnapshot();if(s.schedule.length!==7||s.history.length!==28||s.history.reduce((n,d)=>n+d.ratings[3],0)!==1)throw Error('study counts');for(let i=0;i<60;i++){if(document.querySelector('[aria-label=每日记录] button')&&document.documentElement.scrollWidth<=innerWidth+1)return true;await new Promise(r=>setTimeout(r,80))}throw Error('study chart')");
+        screenshot("study-light");
+        check("study records reconcile to visible chart", "document.querySelector('[aria-label^=查看当天自评]').click();" +
+          "for(let i=0;i<60;i++){const rows=document.querySelectorAll('[aria-label=学习明细] li');" +
+          "if(rows.length===1&&rows[0].innerText.includes('记得')&&document.documentElement.scrollWidth<=innerWidth+1)return true;" +
+          "await new Promise(r=>setTimeout(r,100))}throw Error('missing daily record')");
+        screenshot("study-records");
+        check("dismiss daily records", "const d=document.querySelector('[role=dialog]');[...d.querySelectorAll('button')].find(b=>b.textContent.trim()==='关闭').click();" +
+          "for(let i=0;i<50;i++){if(!document.querySelector('[role=dialog]'))return true;await new Promise(r=>setTimeout(r,100))}throw Error('dialog still open')");
         click("查词"); recommendationsSettled(10);
         check("ten candidates with three visible through native TLS", "const page=await api.getRecommendations({allowGenerate:false});window.__keptRecommendations=page.items;window.__consumedIds=[];window.__firstBatchWords=[];if(page.items.length!==3||page.remainingCount!==10||page.batchSize!==10)throw Error('initial recommendation queue count');window.__lookupTarget=page.items[0];return true");
         if (model.recommendationRequests.get()!=1 || model.analysisRequests.get()!=1) throw new Exception("First group did not make exactly one analysis and recommendation request");
@@ -237,6 +372,7 @@ public final class SmokeTest extends Instrumentation {
         check("touch phrase endpoints", "if(!document.querySelector('[data-selection-key=\"3:13\"]'))throw Error('phrase selection');return true");
         screenshot("phrase-light");
         click("生词本"); screenshot("vocabulary-light");
+        testFilterBack();
         click("设置"); screenshot("settings-light");
         evaluate(ui, "document.querySelector('button[title=\"切换深浅色\"]').click()"); Thread.sleep(200); screenshot("settings-dark");
         click("生词本"); screenshot("vocabulary-dark");
@@ -250,9 +386,7 @@ public final class SmokeTest extends Instrumentation {
           Thread.sleep(200);
         }
         Thread.sleep(1000);
-        long time = android.os.SystemClock.uptimeMillis();
-        getUiAutomation().injectInputEvent(new android.view.KeyEvent(time,time,android.view.KeyEvent.ACTION_DOWN,android.view.KeyEvent.KEYCODE_BACK,0),true);
-        getUiAutomation().injectInputEvent(new android.view.KeyEvent(time,time,android.view.KeyEvent.ACTION_UP,android.view.KeyEvent.KEYCODE_BACK,0),true);
+        pressBack();
         check("system export cancellation", "for(let i=0;i<100&&!window.__exportResult;i++)await new Promise(r=>setTimeout(r,100));if(window.__exportResult?.status!=='cancelled')throw Error(JSON.stringify(window.__exportResult));return true");
         evaluate(ui, "window.__exportResult=null;api.exportVocab('csv').then(v=>window.__exportResult=v)");
         waitPicker(); Thread.sleep(500);

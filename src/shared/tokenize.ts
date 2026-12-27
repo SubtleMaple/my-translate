@@ -62,20 +62,35 @@ export function selectionKey(range: TextRange): string {
   return `${range.start}:${range.end}`
 }
 
-export function selectionByWordIndex(input: string, start: number, end = start): VocabSelection | null {
-  const words = tokenize(input).filter((t): t is WordToken => t.type === 'word')
+/** 闭区间词序号转换成 UTF-16 半开区间，短语沿用各词之间插入空格的规则。 */
+export function selectWords(words: WordToken[], start: number, end = start): VocabSelection | null {
   if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end < start || end >= words.length) return null
-  return { text: words.slice(start, end + 1).map((t) => t.text).join(' '), start: words[start].start, end: words[end].end }
+  const text = start === end ? words[start].text : words.slice(start, end + 1).map(t => t.text).join(' ')
+  return { text, start: words[start].start, end: words[end].end }
+}
+
+/** 多选、逐项验证、重建收录标记时每段只需分词一次。 */
+export function indexWords(input: string) {
+  const words = tokenize(input).filter((t): t is WordToken => t.type === 'word')
+  const starts = new Map(words.map((word, i) => [word.start, i]))
+  const ends = new Map(words.map((word, i) => [word.end, i]))
+  function select(start: number, end = start): VocabSelection | null {
+    return selectWords(words, start, end)
+  }
+  function fromOffsets(range: TextRange): VocabSelection | null {
+    if (!range) return null
+    return select(starts.get(range.start) ?? -1, ends.get(range.end) ?? -1)
+  }
+  return { select, fromOffsets }
+}
+
+export function selectionByWordIndex(input: string, start: number, end = start): VocabSelection | null {
+  return indexWords(input).select(start, end)
 }
 
 /** 只接受完整单词边界，避免错位/过期的 IPC 目标指向别的同形词。 */
 export function selectionFromOffsets(input: string, range: TextRange): VocabSelection | null {
-  if (!range || !Number.isInteger(range.start) || !Number.isInteger(range.end) || range.start < 0 || range.end <= range.start || range.end > input.length) return null
-  const words = tokenize(input).filter((t): t is WordToken => t.type === 'word')
-  const first = words.findIndex((t) => t.start === range.start)
-  const last = words.findIndex((t) => t.end === range.end)
-  if (first < 0 || last < first) return null
-  return { text: words.slice(first, last + 1).map((t) => t.text).join(' '), start: range.start, end: range.end }
+  return indexWords(input).fromOffsets(range)
 }
 
 /** 提供明确的目标边界，模型无需自行数字符；全文由调用方另行提供。 */

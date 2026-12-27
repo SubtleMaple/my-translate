@@ -3,7 +3,7 @@ import { Download, Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
 import type { VocabExportFormat, VocabExportResult } from '@shared/types'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 
@@ -31,13 +31,16 @@ export function VocabExportDialog() {
     }
   }
 
-  return <>
-    <Button size="sm" variant="outline" onClick={() => { setResult(null); setOpen(true) }}>
-      <Download className="h-3.5 w-3.5" />导出
-    </Button>
-    <Dialog open={open} onOpenChange={(value) => { if (!pending.current) setOpen(value) }}>
-      <DialogContent className="max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-md overflow-y-auto">
-        <DialogHeader>
+  return <Dialog open={open} onOpenChange={value => {
+    if (pending.current) return
+    if (value) setResult(null)
+    setOpen(value)
+  }}>
+      <DialogTrigger asChild>
+        <Button size="sm" variant="ghost" className="gap-1.5 px-2 text-muted-foreground"><Download />导出</Button>
+      </DialogTrigger>
+      <DialogContent className="max-w-md grid-cols-1 bg-card">
+        <DialogHeader className="text-left">
           <DialogTitle>导出全部词条</DialogTitle>
           <DialogDescription className="leading-6">导出当前词库的全部词条及摘录来源，不受搜索或自测状态影响。生成中和失败的词条也会保留。</DialogDescription>
         </DialogHeader>
@@ -50,8 +53,9 @@ export function VocabExportDialog() {
               <SelectItem value="csv">CSV · 表格分析</SelectItem>
             </SelectContent>
           </Select>
-          <p className="text-xs leading-5 text-muted-foreground">{format === 'json' ? '保留完整释义、备注与每处原句及选词位置，适合程序提取或大模型分析。' : '一行一个词条，支持 Excel / pandas；多处来源保存在 sources_json 列，长文本不截断。'}</p>
+          <p className="caption">{format === 'json' ? '保留完整释义、备注、每处原句和选词位置，便于后续分析。' : '每个词条占一行，适合用 Excel 查看。多处来源保存在 sources_json 列，长文本不截断。'}</p>
         </div>
+        <p className="caption rounded-xl bg-muted/60 p-3">导出文件含原句和个人备注，请妥善保管。文件不含 API Key、推荐队列或完整复习记录。</p>
         {busy && <p role="status" className="flex items-center gap-2 text-xs text-muted-foreground"><Loader2 className="h-3.5 w-3.5 animate-spin" />请选择保存位置，完成后将写入全量词库…</p>}
         {result?.status === 'saved' && <div role="status" className="space-y-1 rounded-lg bg-primary/5 p-3 text-sm">
           <p className="font-medium text-primary">已导出 {result.count} 个词条 · {result.format.toUpperCase()}</p>
@@ -65,6 +69,5 @@ export function VocabExportDialog() {
           <Button disabled={busy} onClick={() => void exportAll()}>{busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}{busy ? '导出中' : '保存文件'}</Button>
         </DialogFooter>
       </DialogContent>
-    </Dialog>
-  </>
+  </Dialog>
 }

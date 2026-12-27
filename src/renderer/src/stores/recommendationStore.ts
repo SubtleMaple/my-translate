@@ -1,138 +1,289 @@
 import { create } from 'zustand'
-import type { CorpusMode, CorpusWord, RecommendationPage, RecommendationPreference, RecommendationRequest } from '@shared/types'
+import type {
+  CorpusMode, CorpusWord, RecommendationPage, RecommendationPreference, RecommendationRequest, SettingsViewData
+} from '@shared/types'
+import { errorMessage } from '@/lib/message'
+import { useSettingsStore } from './settingsStore'
+
+type FileReader = (signal: AbortSignal) => Promise<CorpusWord[]>
 
 interface RecommendationStore {
   page: RecommendationPage | null
   busy: boolean
+  generating: boolean
+  error: string
+  load: (request?: RecommendationRequest) => Promise<void>
+  cancel: () => void
+  feedback: (id: string, kind: 'known' | 'skip') => Promise<void>
+  undo: (word: string) => Promise<void>
+  preference: (patch: RecommendationPreference) => Promise<void>
+
   importing: boolean
-  reviewing: boolean
-  reviewError: string
+  readingFile: boolean
+  importError: string
+  importFile: (read: FileReader) => Promise<void>
+  cancelImport: () => void
   setMode: (mode: CorpusMode) => Promise<void>
+  removeCorpusWords: (words: string[]) => Promise<void>
+  removeCorpusWord: (word: string) => Promise<void>
+
+  reviewing: boolean
+  pausing: boolean
+  reviewError: string
+  reviewCorpusWords: (words: string[]) => Promise<void>
   continueReview: () => Promise<void>
   pauseReview: () => Promise<void>
   discardReview: () => Promise<void>
-  importFile: (read: () => Promise<CorpusWord[]>) => Promise<void>
-  error: string
-  load: (request?: RecommendationRequest) => Promise<void>
-  feedback: (id: string, kind: 'known' | 'skip') => Promise<void>
-  undo: (word: string) => Promise<void>
-  reviewCorpusWords: (words: string[]) => Promise<void>
-  removeCorpusWords: (words: string[]) => Promise<void>
-  removeCorpusWord: (word: string) => Promise<void>
-  preference: (patch: RecommendationPreference) => Promise<void>
-  cancel: () => void
 }
-let requestNumber = 0
-let activeGeneration = 0
-let stopReview = false
-const message = (e: unknown) => (e as Error).message?.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') || '推荐暂不可用，请重试'
+
+const message = (error: unknown) => errorMessage(error, '推荐暂不可用，请重试')
+const CHANGED = '模型设置已更改，精筛已暂停。确认使用当前模型后，可从已保存的进度继续。'
+
+type ModelView = SettingsViewData['llm']
+type ModelBinding = { revision?: string; settings: ModelView }
+const activeSettings = () => useSettingsStore.getState().settings.llm
+
+// API keys never enter model views. The service compares the opaque revision
+// immediately before every request, including a replacement of an existing key.
+function settingsMatch(start: ModelView) {
+  const current = activeSettings()
+  const model = start[start.type]
+  const next = current[current.type]
+  return start.type === current.type && model.baseURL === next.baseURL && model.model === next.model &&
+    model.thinking === next.thinking && model.hasApiKey === next.hasApiKey
+}
 
 export const useRecommendationStore = create<RecommendationStore>((set, get) => {
-  const mutate = async (operation: () => Promise<RecommendationPage>) => {
-    const number = ++requestNumber
-    activeGeneration = number
-    set({ busy: true, error: '' })
+  // The page is shared by queue reads, explicit commands and checkpointed AI
+  // work. A stale snapshot must not restore a consumed card or deleted word.
+  let revision = 0
+  let foreground: { revision: number } | null = null
+  let reading: AbortController | null = null
+  let review: { id: string } | null = null
+
+  function accept(page: RecommendationPage, error = '') {
+    const previous = get().page?.corpusProgress
+    const next = page.corpusProgress
+    // A concurrent local command may have captured the queue before a paid
+    // batch was checkpointed. A job never rewinds under the same ID.
+    if (previous && next?.id === previous.id && next.done < previous.done) {
+      page = { ...page, corpusProgress: previous }
+    }
+    set({ page, error, ...(previous?.id !== next?.id && { reviewError: '' }) })
+  }
+
+  async function readLocal() {
+    const ticket = ++revision
+    const previousError = get().error
+    try {
+      const page = await window.api.getRecommendations({ allowGenerate: false })
+      // Do not clear an action failure reported after this read began.
+      if (ticket === revision) accept(page, get().error === previousError ? '' : get().error)
+    } catch (error) {
+      if (ticket === revision) set({ error: message(error) })
+    }
+  }
+
+  // A write may fail, so its start must not invalidate a pending queue read.
+  // On success supersede older reads, or reconcile a newer overlapping one.
+  async function commitPage(start: number, page: RecommendationPage) {
+    if (start !== revision) return readLocal()
+    revision++
+    accept(page)
+  }
+
+  // Only model generation is cancellable. Let an accepted local write finish
+  // across navigation, then reconcile any overlapping vocabulary notification.
+  async function command(operation: () => Promise<RecommendationPage>, generating = false) {
+    if (foreground !== null || get().importing) return
+    const ticket = { revision }
+    foreground = ticket
+    set({ busy: true, generating, error: '' })
     try {
       const page = await operation()
-      if (number === requestNumber) set({ page })
-    } catch (e) { if (number === requestNumber) set({ error: message(e) }) }
-    finally { if (number === activeGeneration) { activeGeneration = 0; set({ busy: false }) } }
+      if (foreground !== ticket) return
+      await commitPage(ticket.revision, page)
+      return page
+    } catch (error) {
+      if (foreground === ticket) set({ error: message(error) })
+    } finally {
+      if (foreground === ticket) {
+        foreground = null
+        set({ busy: false, generating: false })
+      }
+    }
   }
-  return {
-    page: null, busy: false, importing: false, reviewing: false, reviewError: '', error: '',
-    setMode: mode => mutate(() => window.api.setCorpusMode(mode)),
-    continueReview: async () => {
-      let progress = get().page?.corpusProgress
-      if (!progress || get().reviewing) return
-      stopReview = false
-      set({ reviewing: true, reviewError: '' })
-      try {
-        while (progress && !stopReview) {
-          const page = await window.api.advanceCorpusReview(progress.id, progress.done)
-          progress = page.corpusProgress
-          set(state => ({ page: state.page ? { ...state.page, corpusProgress: page.corpusProgress, corpusNotice: page.corpusNotice } : page }))
+
+  function bindModel(): ModelBinding {
+    return { revision: get().page?.modelRevision, settings: activeSettings() }
+  }
+
+  async function runReviewIfCurrent(page: RecommendationPage | undefined, binding: ModelBinding) {
+    const id = page?.corpusProgress?.id
+    const progress = get().page?.corpusProgress
+    if (!id || progress?.id !== id || review || get().pausing) return
+
+    // A new run of the same job has a different identity. An old, aborted
+    // call cannot start another paid batch or reset the new run's buttons.
+    const run = { id }
+    review = run
+    set({ reviewing: true, reviewError: '' })
+    let offset = progress.done
+    let needsRefresh = true
+    try {
+      let modelRevision = binding.revision
+      if (!modelRevision) {
+        await readLocal()
+        if (review !== run || get().page?.corpusProgress?.id !== id) return
+        modelRevision = get().page?.modelRevision
+        if (!modelRevision) {
+          needsRefresh = false
+          throw Error('无法确认当前模型设置，请刷新后再继续精筛。')
         }
-      } catch (e) { if (!stopReview) set({ reviewError: message(e) }) }
-      finally {
-        await get().load({ allowGenerate: false })
+      }
+      while (review === run && get().page?.corpusProgress?.id === id) {
+        if (!settingsMatch(binding.settings) || modelRevision !== get().page?.modelRevision) throw Error(CHANGED)
+        const ticket = revision
+        const page = await window.api.advanceCorpusReview(id, offset, modelRevision)
+        if (review !== run || get().page?.corpusProgress?.id !== id) return
+        const next = page.corpusProgress
+        if (!next || next.id !== id) {
+          if (ticket === revision && foreground === null) {
+            // Invalidate an older local read. It cannot resurrect a task
+            // that has finished.
+            revision++
+            accept(page)
+            needsRefresh = false
+          }
+          break
+        }
+        if (next.done <= offset) throw Error('精筛进度未推进，请核对任务后再继续')
+        offset = Math.max(next.done, get().page?.corpusProgress?.done ?? 0)
+        // During a batch, preserve concurrent local changes to the queue.
+        if (next.done === offset) set(state => ({ page: state.page && { ...state.page, corpusProgress: next } }))
+        if (page.modelRevision !== modelRevision) throw Error(CHANGED)
+      }
+    } catch (error) {
+      if (review === run && get().page?.corpusProgress?.id === id) set({ reviewError: message(error) })
+    } finally {
+      if (review === run && needsRefresh && get().page?.corpusProgress?.id === id) await readLocal()
+      if (review === run) {
+        review = null
         set({ reviewing: false })
       }
+    }
+  }
+
+  return {
+    page: null, busy: false, generating: false, error: '',
+    importing: false, readingFile: false, importError: '',
+    reviewing: false, pausing: false, reviewError: '',
+
+    async load(request = {}) {
+      // Lookup can consume cards while file extraction or a local write runs.
+      // Returning to the panel must still refill from the current batch only.
+      if (request.allowGenerate === false || request.action === 'next' || get().importing ||
+        (foreground && !get().generating)) return readLocal()
+      const binding = bindModel()
+      await command(async () => {
+        const ticket = foreground
+        const cached = await window.api.getRecommendations({ allowGenerate: false })
+        if (!ticket || ticket !== foreground || ticket.revision !== revision) return cached
+        ticket.revision = ++revision
+        accept(cached)
+        const changed = !settingsMatch(binding.settings) || (binding.revision && binding.revision !== cached.modelRevision)
+        if (changed && !(request.action === 'refresh' && cached.corpusCount && binding.revision)) {
+          return { ...cached, message: '模型配置已变更，请确认后点击刷新。' }
+        }
+        // The service is the sole authority for first-run generation, empty
+        // batches and offline corpus replenishment. Bind the second RPC to
+        // the same model as the cache snapshot to cover the IPC boundary.
+        const modelRevision = binding.revision ?? cached.modelRevision
+        return window.api.getRecommendations(modelRevision ? { ...request, modelRevision } : request)
+      }, true)
     },
-    pauseReview: async () => {
-      stopReview = true
-      const progress = get().page?.corpusProgress
-      if (progress) try { await window.api.pauseCorpusReview(progress.id) } catch (e) { set({ reviewError: message(e) }) }
+    cancel() {
+      if (!get().generating) return
+      foreground = null
+      set({ busy: false, generating: false })
+      void window.api.abortRecommendations().catch(() => {})
     },
-    discardReview: async () => {
-      const progress = get().page?.corpusProgress
-      if (progress && !get().reviewing) {
-        await mutate(() => window.api.discardCorpusReview(progress.id))
-        set({ reviewError: '' })
-      }
+    async feedback(id, kind) { await command(() => window.api.recommendationFeedback(id, kind)) },
+    async undo(word) { await command(() => window.api.undoRecommendationFeedback(word)) },
+    async preference(patch) {
+      await command(() => window.api.setRecommendationPreference(patch), Boolean(patch.coldLevel))
     },
-    importFile: async read => {
-      if (get().importing) return
-      const mode = get().page?.corpusMode || 'local'
+    async setMode(mode) {
+      set({ importError: '' })
+      await command(() => window.api.setCorpusMode(mode))
+    },
+    async removeCorpusWords(words) { await command(() => window.api.removeCorpusWords(words)) },
+    async removeCorpusWord(word) { await command(() => window.api.removeCorpusWord(word)) },
+
+    async importFile(read) {
+      if (get().importing || (get().busy && !get().generating)) return
+      const mode = get().page?.corpusMode ?? 'local'
+      if (mode === 'ai' && (get().page?.corpusProgress || get().reviewing)) return
+      const binding = bindModel()
       get().cancel()
-      set({ importing: true, error: '', reviewError: '' })
-      const number = ++requestNumber
+      const controller = new AbortController()
+      reading = controller
+      set({ importing: true, readingFile: true, importError: '', error: '' })
+      let page: RecommendationPage | undefined
       try {
-        const words = await read()
-        const page = await window.api.importCorpus(words, mode)
-        // Import is a local write. Re-read if a navigation or lookup overlapped the write.
-        if (number === requestNumber) set({ page })
-        else await get().load({ allowGenerate: false })
-        if (mode === 'ai' && page.corpusProgress) void get().continueReview()
-      } catch (e) { set({ error: message(e) }) }
-      finally { set({ importing: false }) }
+        const words = await read(controller.signal)
+        if (controller.signal.aborted) return
+        // From this point the service owns the write. It cannot be undone by
+        // cancelling file extraction or switching views.
+        reading = null
+        set({ readingFile: false })
+        const ticket = revision
+        page = await window.api.importCorpus(words, mode)
+        await commitPage(ticket, page)
+      } catch (error) {
+        if (!controller.signal.aborted) set({ importError: errorMessage(error, '无法导入文件，请重试') })
+      } finally {
+        if (!controller.signal.aborted) {
+          reading = null
+          set({ importing: false, readingFile: false })
+        }
+      }
+      if (mode === 'ai') void runReviewIfCurrent(page, binding)
     },
-    load: async (request = {}) => {
-      if (request.allowGenerate !== false) {
-        if (get().busy || get().importing) return
-        // 先展示持久队列中的最多三张卡片；仅首次初始化或手动刷新会生成新批次。
-        const number = ++requestNumber
-        activeGeneration = number
-        set({ busy: true, error: '' })
-        try {
-          if (request.action !== 'next') {
-            const cached = await window.api.getRecommendations({ allowGenerate: false })
-            if (number !== requestNumber) return
-            set({ page: cached })
-          }
-          const page = await window.api.getRecommendations(request)
-          if (number === requestNumber) set({ page })
-        } catch (e) { if (number === requestNumber) set({ error: message(e) }) }
-        finally { if (number === activeGeneration) { activeGeneration = 0; set({ busy: false }) } }
-      } else {
-        // 词库变更只从本批队列移除已收藏词并补位，不请求模型。
-        const number = ++requestNumber
-        try {
-          const page = await window.api.getRecommendations(request)
-          if (number === requestNumber) set({ page })
-        } catch (e) { if (number === requestNumber) set({ error: message(e) }) }
+    cancelImport() {
+      if (!reading) return
+      reading.abort()
+      reading = null
+      set({ importing: false, readingFile: false })
+    },
+
+    async reviewCorpusWords(words) {
+      if (get().reviewing || get().pausing || get().page?.corpusProgress) return
+      set({ reviewError: '' })
+      const binding = bindModel()
+      const page = await command(() => window.api.reviewCorpusWords(words))
+      await runReviewIfCurrent(page, binding)
+    },
+    continueReview: () => runReviewIfCurrent(get().page ?? undefined, bindModel()),
+    async pauseReview() {
+      if (!review) return
+      const { id } = review
+      review = null
+      set({ reviewing: false, pausing: true })
+      try {
+        await window.api.pauseCorpusReview(id)
+        await readLocal()
+      } catch (error) {
+        set({ reviewError: message(error) })
+      } finally {
+        set({ pausing: false })
       }
     },
-    feedback: (id, kind) => mutate(() => window.api.recommendationFeedback(id, kind)),
-    undo: (word) => mutate(() => window.api.undoRecommendationFeedback(word)),
-    reviewCorpusWords: async words => {
-      if (get().busy || get().importing || get().reviewing || get().page?.corpusProgress) return
-      let startedId: string | undefined
-      set({ reviewError: '' })
-      await mutate(async () => {
-        const page = await window.api.reviewCorpusWords(words)
-        startedId = page.corpusProgress?.id
-        return page
-      })
-      if (startedId && get().page?.corpusProgress?.id === startedId) await get().continueReview()
-    },
-    removeCorpusWords: words => mutate(() => window.api.removeCorpusWords(words)),
-    removeCorpusWord: word => mutate(() => window.api.removeCorpusWord(word)),
-    preference: (patch) => mutate(() => window.api.setRecommendationPreference(patch)),
-    cancel: () => {
-      requestNumber++
-      if (get().busy) void window.api.abortRecommendations().catch(() => {})
-      activeGeneration = 0
-      set({ busy: false })
+    async discardReview() {
+      const progress = get().page?.corpusProgress
+      if (!progress || get().reviewing || get().pausing) return
+      const page = await command(() => window.api.discardCorpusReview(progress.id))
+      if (page) set({ reviewError: '' })
     }
   }
 })

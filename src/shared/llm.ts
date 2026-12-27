@@ -17,6 +17,17 @@ export function getActiveLlm(llm: LlmSettings): ActiveLlm {
   return { type: 'openai', config: llm.openai }
 }
 
+/** 跨越异步边界后，确保后续付费调用仍使用用户选定的服务和凭证。 */
+export function sameActiveLlm(a: LlmSettings, b: LlmSettings): boolean {
+  const first = getActiveLlm(a)
+  const second = getActiveLlm(b)
+  return first.type === second.type &&
+    first.config.baseURL === second.config.baseURL &&
+    first.config.model === second.config.model &&
+    first.config.apiKey === second.config.apiKey &&
+    first.config.thinking === second.config.thinking
+}
+
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
 }

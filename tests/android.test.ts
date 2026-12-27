@@ -10,6 +10,8 @@ import { setFetchImpl, chatCompletion } from '../src/main/llm/client'
 import { runTranslate } from '../src/main/llm/translate'
 import { DEFAULT_SETTINGS } from '../src/shared/types'
 import { encodeArguments, decodeArguments } from '../src/android/rpc'
+import { deliver, emit } from '../src/android/delivery'
+import { IPC } from '../src/shared/ipc'
 
 const storage = new Map<string, string>()
 let failWrite = false
@@ -65,6 +67,37 @@ test('Android设置白名单合并；保存失败不谎报成功、不更新缓�
 test('Android二进制桥接完整往返大文件', () => {
   const bytes = new Uint8Array(1024 * 1024).map((_, index) => index % 256)
   assert.deepEqual(decodeBytes(encodeBytes(bytes)), bytes)
+})
+test('Android 词库写入异常不会回滚已成功的设置或截断翻译，恢复时补发变更', async () => {
+  const host = globalThis.AndroidHost
+  const sent: { id?: string; event?: string; value?: unknown; error?: string }[] = []
+  globalThis.AndroidHost = {
+    ...host, post: message => sent.push(JSON.parse(message)),
+    write: (name, value) => name === 'database' ? JSON.stringify({ error: '模拟写入失败' }) : host.write(name, value)
+  }
+  try {
+    markDirty()
+    const handlers = new Map<string, () => unknown>([
+      [IPC.VocabDelete, () => emit(IPC.VocabChanged)],
+      [IPC.SettingsSet, () => updateSettings({ ui: { palette: 'iris' } }).ui.palette],
+      [IPC.LlmTranslate, () => {
+        emit(IPC.LlmTranslateChunk, { delta: '你好' })
+        emit(IPC.LlmTranslateDone, { fullText: '你好' })
+      }]
+    ])
+    for (const channel of handlers.keys()) await deliver(handlers, { channel, id: channel, args: [] })
+    assert.match(sent.find(m => m.id === IPC.VocabDelete)?.error ?? '', /模拟写入失败/)
+    assert.equal(sent.find(m => m.id === IPC.SettingsSet)?.value, 'iris')
+    assert.equal(JSON.parse(storage.get('settings')!).ui.palette, 'iris')
+    assert.equal(sent.find(m => m.id === IPC.LlmTranslate)?.error, undefined)
+    assert.deepEqual(sent.map(m => m.event).filter(Boolean), ['storage:error', IPC.LlmTranslateChunk, IPC.LlmTranslateDone])
+    globalThis.AndroidHost.write = host.write
+    flushDatabase()
+    assert.deepEqual(sent.slice(-3).map(m => m.event), ['storage:restored', IPC.VocabChanged, IPC.ReviewChanged])
+  } finally {
+    globalThis.AndroidHost = host
+    flushDatabase()
+  }
 })
 test('Android nativeFetch双协议非流式与逐字节UTF8流式翻译', async () => {
   setFetchImpl(nativeFetch)

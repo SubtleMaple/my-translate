@@ -2,11 +2,15 @@ appId: com.mytranslate.app
 productName: My Translate
 directories:
   output: release
-# electron-builder 会依据 package.json dependencies 自动收集生产依赖 node_modules，
-# files 只需声明构建产物
+# Vite 已构建界面。只随包收集主进程的外部模块，WASM 由 extraResources 单独提供。
 files:
   - out/**
   - '!**/*.map'
+  - '!node_modules/sql.js/dist/{sql-asm*,worker.*,sql-wasm-debug*,sql-wasm-browser*,*.wasm}'
+  - '!node_modules/sql.js/{.devcontainer,.eslintrc.js,.jsdoc.config.json,.nojekyll,eslint.config.cjs,*.md,logo.svg}'
+  - '!node_modules/sql.js/.devcontainer/**'
+  - '!node_modules/ts-fsrs/dist/{index.mjs,index.umd.js,index.d.ts}'
+  - '!node_modules/ts-fsrs/README*.md'
 asar: true
 # 托盘图标 / sql.js wasm 运行时需要以文件形式存在（packaged 后取 process.resourcesPath）
 extraResources:

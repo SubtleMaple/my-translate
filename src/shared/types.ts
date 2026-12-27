@@ -6,6 +6,7 @@
 // ---------------------------------------------------------------- 生词本
 
 export type VocabStatus = 'pending' | 'ready' | 'failed'
+export const MAX_READING_LENGTH = 100_000
 
 /** 原文中的 UTF-16 字符范围：[start, end)，与 JS String.slice 一致。 */
 export interface TextRange { start: number; end: number }
@@ -76,6 +77,8 @@ export interface RecommendationFeedback {
   updatedAt: number
 }
 export interface RecommendationPage {
+  /** 当前模型配置的不透明进程内版本。仅用于约束同一轮自动精筛。 */
+  modelRevision?: string
   corpusMode: CorpusMode
   corpusProgress: CorpusProgress | null
   corpusNotice: string
@@ -103,6 +106,8 @@ export interface RecommendationRequest {
   /** next 为旧版兼容读取；生成新批次只使用 refresh。 */
   action?: 'current' | 'next' | 'refresh'
   allowGenerate?: boolean
+  /** 两阶段加载时沿用上一次只读请求返回的模型版本。 */
+  modelRevision?: string
 }
 export interface RecommendationPreference {
   coldLevel?: CefrLevel
@@ -166,9 +171,15 @@ export interface LearningSummary {
   unavailable: boolean
 }
 export interface VocabViewEntry extends VocabEntry { learning: LearningSummary }
+/** 列表、词云、分组共享的摘要。简释、音标和词性过长时截短，原文按 ID 读取。 */
+export interface VocabPreview extends Pick<VocabEntry,
+  'id' | 'word' | 'phonetic' | 'pos' | 'brief' | 'status' | 'count' | 'createdAt' | 'updatedAt'> {
+  hasNote: boolean
+}
+export interface VocabViewItem extends VocabPreview { learning: LearningSummary }
 export interface VocabViewQuery { search?: string; sortBy?: VocabSortBy; learningFilter?: LearningFilter }
 export interface VocabViewData {
-  entries: VocabViewEntry[]
+  entries: VocabViewItem[]
   evaluatedAt: number
   /** 当前搜索范围内、应用学习状态筛选前的各组数量 */
   stageCounts: Record<LearningStage, number>
@@ -177,11 +188,13 @@ export interface VocabViewData {
 
 export interface VocabAddResult {
   normalized?: WordSource[]
-  /** 成功加入（进入详情生成队列）的词 */
+  /** 归一期间切换了模型，新词已收录，详情需手动生成。 */
+  detailPaused?: boolean
+  /** 成功加入的词 */
   added: string[]
   /** 已存在且出现次数 +1 的词（不重复生成详情） */
   existed: string[]
-  /** 成功加入记录的 id（与 added 一一对应，主进程据此自动入队生成详情） */
+  /** 成功加入记录的 id（与 added 一一对应） */
   addedIds: number[]
 }
 
@@ -191,6 +204,28 @@ export type VocabExportResult =
   | { status: 'cancelled' }
   | { status: 'empty' }
   | { status: 'error'; message: string }
+
+/** JSON 词库迁移按小块跨桥，服务端完整校验后才可确认。 */
+export const IMPORT_CHUNK_CHARS = 64 * 1024
+export const IMPORT_MAX_BYTES = 16 * 1024 * 1024
+export interface ImportChunk {
+  token?: string
+  offset: number
+  text: string
+  final: boolean
+}
+export interface ImportSummary {
+  total: number
+  inserted: number
+  skipped: number
+  paused: number
+  examples: string[]
+}
+export interface ImportReceipt {
+  token: string
+  offset: number
+  preview: ImportSummary | null
+}
 
 // ---------------------------------------------------------------- 本地自测 / 间隔复习
 export type ReviewRating = 1 | 2 | 3 | 4
@@ -227,6 +262,38 @@ export interface ReviewOverview {
   fresh: number
   unavailable: number
   active: ReviewSessionView | null
+}
+/** 本机自然日。评分按有效事件计数，到期按尚未复习的卡片计数。 */
+export interface StudyDay {
+  start: number
+  ratings: Record<ReviewRating, number>
+  added: number
+}
+export interface StudySnapshot {
+  evaluatedAt: number
+  /** 最近一次会改变「现在到期」计数的排期，或下一个本地零点。 */
+  nextChangeAt: number
+  stages: Record<LearningStage, number>
+  eligible: number
+  dueNow: number
+  fresh: number
+  /** 过去 28 个自然日，含今天。 */
+  history: StudyDay[]
+  /** 今天及随后 6 天。今天包括积压，未来时间仅为已排期卡片。 */
+  schedule: { start: number; count: number }[]
+}
+
+/** 日期只能是当前图表范围内的本地零点。明细不返回释义、例句和个人备注。 */
+export interface StudyQuery {
+  kind: 'added' | 'reviews' | 'due'
+  start: number
+  page: number
+}
+export interface StudyPage {
+  total: number
+  page: number
+  pages: number
+  items: { word: string; at: number; rating: ReviewRating | null }[]
 }
 /** 题目ID+revision防止迟到请求或重复评分作用于另一题。 */
 export interface ReviewCommand { sessionId: string; questionId: string; revision: number }
@@ -279,6 +346,12 @@ export interface AppSettings {
   window: WindowSettings
   ui: { theme: ThemeMode; minimal: boolean; palette: ThemePalette }
   vocab: { sortBy: VocabSortBy; view: VocabViewMode; cloudMetric: CloudMetric }
+}
+
+/** 密钥只写。渲染进程只读到是否配置，提交时省略代表保留，空串代表移除。 */
+export type ProviderView = Omit<LlmProviderConfig, 'apiKey'> & { hasApiKey: boolean }
+export type SettingsViewData = Omit<AppSettings, 'llm'> & {
+  llm: Record<ApiType, ProviderView> & { type: ApiType }
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -347,10 +420,12 @@ export type TranslateEvent =
 export interface RendererApi {
   /** 当前平台 */
   platform: string
+  /** 宿主标出的预览身份仅用于标题显示，不参与存储路径和权限判断。 */
+  preview: boolean
 
   // ---- settings ----
-  getSettings(): Promise<AppSettings>
-  setSettings(patch: DeepPartial<AppSettings>): Promise<AppSettings>
+  getSettings(): Promise<SettingsViewData>
+  setSettings(patch: DeepPartial<AppSettings>): Promise<SettingsViewData>
 
   // ---- llm ----
   testConnection(): Promise<TestConnectionResult>
@@ -359,7 +434,7 @@ export interface RendererApi {
   getRecommendations(request?: RecommendationRequest): Promise<RecommendationPage>
   importCorpus(words: CorpusWord[], mode?: CorpusMode): Promise<RecommendationPage>
   setCorpusMode(mode: CorpusMode): Promise<RecommendationPage>
-  advanceCorpusReview(id: string, offset: number): Promise<RecommendationPage>
+  advanceCorpusReview(id: string, offset: number, modelRevision?: string): Promise<RecommendationPage>
   pauseCorpusReview(id: string): Promise<void>
   discardCorpusReview(id: string): Promise<RecommendationPage>
   reviewCorpusWords(words: string[]): Promise<RecommendationPage>
@@ -379,11 +454,17 @@ export interface RendererApi {
 
   // ---- vocab ----
   listVocab(query: VocabQuery): Promise<VocabEntry[]>
+  getReadingMarks(context: string): Promise<VocabSelection[]>
+  hasVocabWord(word: string): Promise<boolean>
+  studySnapshot(): Promise<StudySnapshot>
+  studyPage(query: StudyQuery): Promise<StudyPage>
   queryVocabView(query: VocabViewQuery): Promise<VocabViewData>
   getVocabViewEntry(id: number): Promise<{ entry: VocabViewEntry | null; evaluatedAt: number }>
   onReviewChanged(cb: () => void): () => void
   /** 主进程打开保存窗口，导出完整词库（不接受路径或搜索条件）。 */
   exportVocab(format: VocabExportFormat): Promise<VocabExportResult>
+  stageVocabImport(chunk: ImportChunk): Promise<ImportReceipt>
+  finishVocabImport(token: string, commit: boolean): Promise<ImportSummary | null>
   addVocab(selections: VocabSelection[], contextSentence: string): Promise<VocabAddResult>
   updateVocabNote(id: number, note: string): Promise<void>
   deleteVocab(id: number): Promise<void>

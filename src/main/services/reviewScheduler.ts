@@ -27,7 +27,7 @@ export function previewReview(memory: ReviewMemory | null, now: number, paramete
   const time = Math.max(now, memory?.card.last_review || 0)
   return Object.fromEntries(([1, 2, 3, 4] as const).map(rating => [rating, scheduleReview(memory, rating, time, parameters).memory.card.due])) as Record<ReviewRating, number>
 }
-export function reviewCandidate(entry: VocabEntry, memory: ReviewMemory | null, now: number): ReviewCandidate {
+export function reviewCandidate(entry: Pick<VocabEntry, 'id' | 'count' | 'createdAt'>, memory: ReviewMemory | null, now: number): ReviewCandidate {
   const recall = memory ? Number(fsrs(REVIEW_PARAMETERS).get_retrievability(hydrate(memory, now), new Date(Math.max(now, memory.card.last_review || 0)), false)) : 0
   return { id: entry.id, fresh: !memory, dueAt: memory?.card.due ?? now,
     intervalMs: memory ? Math.max(0, memory.card.due - (memory.card.last_review ?? now)) : 0,

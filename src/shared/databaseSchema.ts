@@ -1,4 +1,4 @@
-import type { Database } from 'sql.js'
+import type { Database, SqlJsStatic } from 'sql.js'
 
 const MIGRATIONS: readonly ((db: Database) => void)[] = [
   // v1：初始生词表
@@ -52,20 +52,65 @@ const MIGRATIONS: readonly ((db: Database) => void)[] = [
 ]
 
 export function getUserVersion(db: Database): number {
-  const res = db.exec('PRAGMA user_version')
-  const row = res?.[0]?.values?.[0]
-  return row ? Number(row[0]) : 0
+  const version = db.exec('PRAGMA user_version')[0]?.values[0]?.[0]
+  if (typeof version !== 'number' || !Number.isInteger(version) || version < 0) {
+    throw Error('词库版本无效，原文件已保留')
+  }
+  return version
 }
 
-function setUserVersion(db: Database, v: number): void {
-  db.run(`PRAGMA user_version = ${v}`)
+export const DATABASE_VERSION = MIGRATIONS.length
+
+// SQLite integrity_check does not detect an application table missing from a
+// structurally valid SQLite file. Compile the projections without reading rows.
+function verifyTables(db: Database): void {
+  db.exec(`
+    SELECT id, word, word_lower, phonetic, pos, brief, detail, note, status, context_sentence,
+           fail_reason, created_at, updated_at, count, sources FROM vocabulary LIMIT 0;
+    SELECT entry_id, fingerprint, payload FROM recommendation_analysis LIMIT 0;
+    SELECT id, word_lower, payload, created_at FROM recommendation_candidates LIMIT 0;
+    SELECT word_lower, kind, topic, updated_at, shown_at, looked_up_at, feedback_word FROM recommendation_history LIMIT 0;
+    SELECT id, payload FROM recommendation_state LIMIT 0;
+    SELECT entry_id, payload FROM review_cards LIMIT 0;
+    SELECT id, status, payload FROM review_sessions LIMIT 0;
+    SELECT id, session_id, question_id, entry_id, payload, reverted FROM review_events LIMIT 0;
+  `)
 }
 
 export function migrate(db: Database): void {
   let v = getUserVersion(db)
-  while (v < MIGRATIONS.length) {
-    MIGRATIONS[v](db)
-    v += 1
-    setUserVersion(db, v)
+  if (v > DATABASE_VERSION) throw Error('词库版本较新，请更新应用。原文件已保留')
+  if (v === DATABASE_VERSION) return verifyTables(db)
+
+  // DDL and user_version advance together, including upgrades spanning releases.
+  db.run('BEGIN')
+  try {
+    while (v < DATABASE_VERSION) {
+      MIGRATIONS[v](db)
+      db.run(`PRAGMA user_version = ${++v}`)
+    }
+    verifyTables(db)
+    db.run('COMMIT')
+  } catch (error) {
+    db.run('ROLLBACK')
+    throw error
+  }
+}
+
+/** Only a missing file is a fresh installation. Never publish a half-open DB. */
+export function openVocabulary(sql: SqlJsStatic, bytes: Uint8Array | null): { db: Database; needFlush: boolean } {
+  if (bytes !== null && bytes.length < 100) throw Error('词库文件不完整，原文件已保留')
+  const db = new sql.Database(bytes ?? undefined)
+  try {
+    const version = getUserVersion(db)
+    if (bytes !== null && version === 0) throw Error('无法识别词库版本，原文件已保留')
+    if (db.exec('PRAGMA integrity_check')[0]?.values[0]?.[0] !== 'ok') {
+      throw Error('词库校验失败，原文件已保留')
+    }
+    migrate(db)
+    return { db, needFlush: version !== DATABASE_VERSION }
+  } catch (error) {
+    db.close()
+    throw error
   }
 }
