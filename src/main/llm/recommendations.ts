@@ -1,5 +1,5 @@
-import { CEFR_LEVELS, RECOMMENDATION_TOPICS, type LlmSettings, type VocabEntry, type WordRecommendation, type CefrLevel, type RecommendationTopic } from '../../shared/types'
-import type { WordAnalysis } from '../../shared/recommendations'
+import { CEFR_LEVELS, RECOMMENDATION_TOPICS, type LlmSettings, type WordRecommendation, type CefrLevel, type RecommendationTopic } from '../../shared/types'
+import type { RecommendationSample, WordAnalysis } from '../../shared/recommendations'
 import { RECOMMENDATION_BATCH_SIZE, wordKey } from '../../shared/recommendations'
 import { detectInjection } from '../../shared/injection'
 import { focusContext, selectionFromOffsets } from '../../shared/tokenize'
@@ -32,7 +32,7 @@ export const RECOMMENDATION_PROMPT = [
 function safeText(text: string, max: number): string {
   return detectInjection(text).blocked ? '' : text.slice(0, max)
 }
-export function vocabularyEvidence(entry: VocabEntry) {
+export function vocabularyEvidence(entry: RecommendationSample) {
   const source = entry.sources?.find(s => s.selection && s.context === entry.contextSentence) || entry.sources?.[0]
   const context = source?.context || entry.contextSentence
   const selection = source?.selection && selectionFromOffsets(context, source.selection)
@@ -86,7 +86,7 @@ export function parseRecommendations(content: string): Omit<WordRecommendation, 
   if (valid.size === 0) throw new LlmError('有效推荐不足，请重新生成')
   return [...valid.values()]
 }
-export async function analyzeVocabulary(entries: VocabEntry[], settings: LlmSettings, signal: AbortSignal): Promise<WordAnalysis[]> {
+export async function analyzeVocabulary(entries: RecommendationSample[], settings: LlmSettings, signal: AbortSignal): Promise<WordAnalysis[]> {
   const content = await chatCompletion(settings, [{ role: 'system', content: ANALYSIS_PROMPT }, { role: 'user', content: JSON.stringify({ vocabulary: entries.map(vocabularyEvidence) }) }],
     { maxTokens: getActiveLlm(settings).type === 'anthropic' ? 6000 : 4000, timeoutMs: 60_000, signal })
   return parseAnalyses(content, entries.map(e => e.id))

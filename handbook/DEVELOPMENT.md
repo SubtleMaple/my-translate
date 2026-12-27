@@ -6,15 +6,27 @@
 
 | 需求类型 | 首先定位 | 需要联动 | 主要验证入口 |
 |---|---|---|---|
-| 翻译协议/流式/取消 | [client.ts](../src/main/llm/client.ts)、[translate.ts](../src/main/llm/translate.ts) | [translateStore](../src/renderer/src/stores/translateStore.ts)、Android [network](../src/android/network.ts) / Java宿主 | [dictionary.test](../tests/dictionary.test.ts)、[translateStore.test](../tests/translateStore.test.ts)、[android.test](../tests/android.test.ts)、阅读/Android集成 |
+| 协议、流式与取消 | [protocol](../src/main/llm/protocol.ts)、[transport](../src/main/llm/transport.ts)、[eventStream](../src/main/llm/eventStream.ts) | [客户端](../src/main/llm/client.ts)、[手机网络](../src/android/network.ts)、Java HTTPS | [modelProtocol](../tests/modelProtocol.test.ts)、[androidNetwork](../tests/androidNetwork.test.ts)、[dictionary](../tests/dictionary.test.ts)、[translateStore](../tests/translateStore.test.ts) |
+| 模型切换与费用 | [modelSession](../src/main/services/modelSession.ts)、[preferences](../src/main/application/preferences.ts) | [详情队列](../src/main/services/vocabService.ts)、查词、推荐和精筛 | [modelContinuity](../tests/modelContinuity.test.ts)、[vocabPipeline](../tests/vocabPipeline.test.ts)、[推荐边界](../tests/recommendationBoundaries.test.ts) |
+| 详情请求中断 | [串行队列](../src/main/services/vocabService.ts)、[写前标记](../src/main/db/vocabRepo.ts) | 两端持久化与旧 pending 恢复 | [派发检查点](../tests/detailCheckpoint.test.ts)、[队列](../tests/vocabPipeline.test.ts) |
+| 词库迁入 | [导入格式](../src/shared/vocabImport.ts)、[导入服务](../src/main/services/vocabImportService.ts) | [追加事务](../src/main/db/importRepo.ts)、[设置页](../src/renderer/src/components/settings/ImportVocabulary.tsx) | [workspace](../tests/workspace.test.ts)、[桌面交互](../tests/electron-workspace.cjs)、手机 vocab-import |
+| 离线分卷 | [分卷算法](../src/shared/vocabParts.ts)、[独立界面](../src/transfer/App.tsx) | [构建脚本](../scripts/build-vocab-tool.cjs)、导入格式 | [分卷测试](../tests/vocabParts.test.ts)、`pnpm test:vocab-tool` |
+| 学习记录 | [统计查询](../src/main/services/studyService.ts)、[出题条件](../src/main/services/reviewEligibility.ts) | [图表](../src/renderer/src/components/study/StudyCharts.tsx)、[学习入口](../src/renderer/src/components/study/StudyView.tsx) | [workspace](../tests/workspace.test.ts)、[桌面交互](../tests/electron-workspace.cjs) |
+| 当日学习明细 | [数据](../src/main/db/studyRepo.ts)、[统计与分页](../src/main/services/studyService.ts) | [明细弹窗](../src/renderer/src/components/study/StudyRecords.tsx) | `pnpm test:workspace`、Android full |
 | 选词、短语、词形 | [shared/tokenize](../src/shared/tokenize.ts)、[normalizeWord](../src/main/llm/normalizeWord.ts) | [selection](../src/renderer/src/lib/selection.ts)、[WordChips](../src/renderer/src/components/translate/WordChips.tsx)、vocabRepo/详情生成 | [vocabNormalization.test](../tests/vocabNormalization.test.ts)、[electron-selection](../tests/electron-selection.cjs) |
+| 摘录阅读标记 | [readingPages](../src/renderer/src/lib/readingPages.ts)、[readingService](../src/main/services/readingService.ts) | [内存索引与数据库](../src/main/db/readingRepo.ts)、摘录和删除事务 | [readingMarks](../tests/readingMarks.test.ts)、[workspace](../tests/workspace.test.ts) |
 | 查词/收藏 | [lookupService](../src/main/services/lookupService.ts)、[lookupStore](../src/renderer/src/stores/lookupStore.ts) | 原词头/推荐义项、查询成功消费、结果缓存、VocabChanged | [lookupStore.test](../tests/lookupStore.test.ts)、[electron-dictionary](../tests/electron-dictionary.cjs) |
 | 推荐规则/队列 | [recommendationService](../src/main/services/recommendationService.ts)、[recommendationRepo](../src/main/db/recommendationRepo.ts) | [shared/recommendations](../src/shared/recommendations.ts)、[提示词](../src/main/llm/recommendations.ts)、[store](../src/renderer/src/stores/recommendationStore.ts) / [面板](../src/renderer/src/components/lookup/RecommendationPanel.tsx) | [recommendations.test](../tests/recommendations.test.ts)、[recommendationStore.test](../tests/recommendationStore.test.ts)、[electron-recommendations](../tests/electron-recommendations.cjs) |
+| 本地文件与精筛 | [文档提取](../src/renderer/src/lib/corpusFile.ts)、[导入](../src/main/services/recommendations/corpus.ts)、[复筛](../src/main/services/recommendations/preview.ts) | [任务检查点](../src/main/services/recommendations/review.ts)、[推荐状态](../src/renderer/src/stores/recommendationStore.ts) | [corpusDocument](../tests/corpusDocument.test.ts)、[lookupWorkspace](../tests/lookupWorkspace.test.ts)、[交互回归](../tests/electron-lookup-workspace.cjs) |
 | 自测/记忆间隔 | [reviewService](../src/main/services/reviewService.ts)、[reviewScheduler](../src/main/services/reviewScheduler.ts) | [reviewSelection](../src/shared/reviewSelection.ts)、[reviewRepo](../src/main/db/reviewRepo.ts)、[ReviewView](../src/renderer/src/components/vocab/ReviewView.tsx) | [review.test](../tests/review.test.ts)、[reviewStore.test](../tests/reviewStore.test.ts)、[electron-review](../tests/electron-review.cjs) |
 | 熟悉度/词云/分组 | [vocabViewService](../src/main/services/vocabViewService.ts)、[learning](../src/shared/learning.ts) | [vocabStore](../src/renderer/src/stores/vocabStore.ts)、[VocabView](../src/renderer/src/components/vocab/VocabView.tsx)、[wordCloud](../src/renderer/src/lib/wordCloud.ts) | [learningView.test](../tests/learningView.test.ts)、[wordCloud.test](../tests/wordCloud.test.ts)、[vocabStore.test](../tests/vocabStore.test.ts)、[electron-vocab-visuals](../tests/electron-vocab-visuals.cjs) |
+| 词库查询与导航 | [列表与单条投影](../src/main/db/vocabRepo.ts)、[详情面板](../src/renderer/src/components/vocab/VocabEntryPanel.tsx) | [词库状态](../src/renderer/src/stores/vocabStore.ts)、[来源](../src/renderer/src/components/vocab/VocabSources.tsx) | [vocabProjection](../tests/vocabProjection.test.ts)、[vocabInteraction](../tests/vocabInteraction.test.ts)、[导航专项](../tests/electron-vocab-navigation.cjs) |
 | 词库增删/备注/迁移 | [databaseSchema](../src/shared/databaseSchema.ts)、[vocabRepo](../src/main/db/vocabRepo.ts) | 两端database/persist、复习清理、推荐排除、展示与来源索引 | 真实SQL测试及双端持久化测试 |
 | 导出 | [shared/vocabExport](../src/shared/vocabExport.ts) | [Windows exporter](../src/main/services/vocabExportService.ts)、[Android exporter](../src/android/exporter.ts)、系统保存窗口/URI | [vocabExport.test](../tests/vocabExport.test.ts)、[electron-export](../tests/electron-export.cjs)、Android保存读回 |
 | 设置/主题/窗口 | [types](../src/shared/types.ts)、[settingsStore](../src/renderer/src/stores/settingsStore.ts) | 两端settings、[ThemeSync](../src/renderer/src/components/ThemeSync.tsx)、[globals.css](../src/renderer/src/styles/globals.css)、[window](../src/main/window.ts) | 默认值/旧配置回归、深浅/窄窗/手机布局 |
+| 多显示器和极简切换 | [窗口布局](../src/main/windowLayout.ts)、[窗口管理](../src/main/window.ts) | 托盘、主窗口显示和恢复事件 | [布局测试](../tests/windowLayout.test.ts)、`pnpm test:electron` |
+| 密钥及落盘保护 | [设置校验](../src/shared/settings.ts)、[界面数据](../src/shared/settingsView.ts)、[Windows 存储](../src/main/storage.ts) | [桌面设置](../src/main/settings.ts)、[手机数据库](../src/android/database.ts)、[手机回复](../src/android/delivery.ts) | [写盘失败](../tests/storage.test.ts)、[Electron 真实退出](../tests/electron-storage.cjs)、[Android](../tests/android.test.ts) |
+| 长备注与手机桥 | [备注分段](../src/android/noteTransfer.ts)、[二进制编码](../src/android/native.ts) | [应用层](../src/main/application/reading.ts)、[交付](../src/android/delivery.ts) | [备注](../tests/vocabNotes.test.ts)、[二进制](../tests/androidBinary.test.ts)、手机 vocab-import |
 | Android宿主能力 | [MainActivity.java](../android/app/src/main/java/com/mytranslate/mobile/MainActivity.java) | [native桥](../src/android/native.ts)、[rendererBridge](../src/android/rendererBridge.ts)、[host](../src/android/host.ts)、构建别名/CSP | [android.test](../tests/android.test.ts)、[SmokeTest.java](../android/tests/SmokeTest.java) |
 | 文档交接 | 本手册、[AGENTS](../AGENTS.md)、[README](../README.md) | 当前状态、现行规则与代码链接；本地历史只作补充 | `pnpm docs:check`、`git diff --check` |
 
@@ -29,12 +41,12 @@
 
 ## 扩展一个API时
 
-- [RendererApi](../src/shared/types.ts)：定义稳定的参数/返回类型，区分省略值、空队列、错误状态。
-- [IPC常量](../src/shared/ipc.ts)：新增频道，不能散落字符串。
-- [preload](../src/preload/index.ts)：增加受控方法；[main/ipc](../src/main/ipc.ts)注册handler。
-- Android复用以上二者，但仍要检查新参数是否可JSON编码、[rpc](../src/android/rpc.ts)的省略参数、是否引入Node类型和新的原生能力。
-- 修改事件时检查所有订阅者与退订；payload里的requestId/questionId/revision用于防旧回包，不可省略。
-- UI字段新增默认值须更新DEFAULT_SETTINGS与平台设置合并；应验证旧设置缺字段时行为。
+1. 在 [RendererApi](../src/shared/types.ts) 定义窄参数和结果，区分省略、空值、已耗尽和失败。每个跨进程命令都返回 Promise。
+2. 在 [IPC 与 COMMANDS](../src/shared/ipc.ts) 增加频道和映射。[preload](../src/preload/index.ts) 按命令表接线，新增事件仍需显式实现订阅和清理。
+3. 在 [应用层](../src/main/application/commands.ts) 接入对应模块，同时检验参数个数、类型、长度、标识和当前任务状态。若涉及文件或窗口，应扩展 [HostPorts](../src/main/application/ports.ts) 及两端适配器。服务仅使用公开的端口。
+4. [桌面 IPC](../src/main/ipc.ts) 和 [Android 服务](../src/android/service.ts) 使用相同命令表。核对 [参数编码](../src/android/rpc.ts) 与 [存储边界](../src/android/delivery.ts)，长文本用有上限的分块并检查顺序，避免整库跨桥。
+5. 更新 store 和界面，确保旧回包不能覆盖新输入。设置项同步默认值、合并校验、传给页面的公开字段和旧配置兼容测试。
+6. 新建 `*.test.ts` 即可由 `pnpm test` 发现。新增桌面专项按 `tests/electron-名称.cjs` 命名，由 `pnpm test:desktop` 串行执行。
 
 ## 状态与异步的一致性
 
@@ -43,10 +55,14 @@
 - 推荐store序号控制异步生成/本地过滤；**普通读取、消费补位、生成批次必须分别处理**，不能因组件挂载而清空未消费队列。
 - `reviewStore` 对写操作串行，操作失败先读服务端当前状态；忙碌期间的词库变化排队补拉。幂等仍须由主进程事务保证。
 - `vocabStore` 防抖期间也淘汰旧响应；静默刷新保留已加载内容，视图切换不把旧排序回包写回。详情弹窗按ID独立读取，不能仅从筛选结果查找当前详情。
+- [settingsStore](../src/renderer/src/stores/settingsStore.ts) 将已保存设置和待办变更分开，串行写入后合并剩余操作。模型配置通过公开视图返回，避免回显旧密钥。多阶段模型操作每次联网前检查模型版本，避免把上个服务处理的材料发给新服务。
+- 连接测试的保存、等待及结果由设置状态统一管理。宿主按生效配置合并重复测试，参见[阅读命令](../src/main/application/reading.ts)与[切页及配置变更测试](../tests/providerFlow.test.ts)。
+- [长内容滚动区](../src/renderer/src/components/ReadingScroll.tsx)只在内容溢出时加入 Tab 顺序。词库滚动容器为固定工具栏预留位置，避免同时在子项添加重复滚动外边距。小窗真实按键回归见[键盘测试](../tests/electron-keyboard.cjs)。
+- SQL 写入通过 [transaction](../src/main/db/sql.ts) 完成。先结束异步工作再进入同步事务，嵌套写入使用保存点。事务内不能导出 sql.js，最外层成功后才标脏和通知。
 
 ## UI改动要看哪里
 
-入口 [App.tsx](../src/renderer/src/App.tsx) 管理普通导航和极简回翻译；[TitleBar](../src/renderer/src/components/TitleBar.tsx) 与 [SettingsView](../src/renderer/src/components/settings/SettingsView.tsx) 包含桌面/手机能力条件。
+[App](../src/renderer/src/App.tsx) 组织应用生命周期和按需加载的页面。[Navigation](../src/renderer/src/components/Navigation.tsx) 管理桌面快捷键和响应式导航。[TitleBar](../src/renderer/src/components/TitleBar.tsx) 与 [SettingsView](../src/renderer/src/components/settings/SettingsView.tsx) 区分平台操作。测试切换页面后应等待可用控件，不能把「没有加载图标」当成加载完成。
 
 - 桌面最小完整窗口340×420，极简260×140；手机检查触屏目标、软键盘、系统栏、长按粘贴及旧WebView。
 - 颜色使用语义CSS变量；配色、深浅色、学习阶段颜色有不同含义，不把它们混为掌握分数。

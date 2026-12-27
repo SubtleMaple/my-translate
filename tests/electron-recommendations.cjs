@@ -33,7 +33,7 @@ const queryInput = text => evaluate(text => {
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, text)
   el.dispatchEvent(new Event('input', { bubbles: true }))
 }, text)
-const settled = () => until(() => evaluate(() => ![...document.querySelectorAll('button')].some(el => el.textContent === '取消推荐')), 'recommendation settled')
+const settled = () => until(() => evaluate(() => !!document.querySelector('[aria-label="为你推荐"][aria-busy="false"]')), 'recommendation controls ready')
 async function snapshot(name) {
   await sleep(150)
   const issues = await evaluate(() => {

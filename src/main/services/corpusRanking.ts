@@ -1,6 +1,6 @@
 import words from 'norvig-frequencies'
 import { CEFR_LEVELS, type CefrLevel, type CorpusWord, type CorpusCandidate, type WordRecommendation } from '../../shared/types'
-import { DAY, type RecommendationHistory } from '../../shared/recommendations'
+import { activeFeedback, isExcludedByHistory, type RecommendationHistory } from '../../shared/recommendations'
 
 let ranks: Map<string, number> | undefined
 function rank(word: string): number {
@@ -83,6 +83,8 @@ export interface CorpusProfile {
   adjustment: number
   sample: string[]
   excluded: Set<string>
+  /** 词库与排除清单不同，当前推荐、其他储备词也要排除，但不能算作已收藏。 */
+  collected?: ReadonlySet<string>
   history: RecommendationHistory[]
 }
 
@@ -97,14 +99,14 @@ function corpusEvidence(profile: CorpusProfile, now: number) {
   }
   for (const h of profile.history) {
     const root = corpusFamily(h.word)
-    const skipped = h.kind === 'skip' && h.updatedAt > now - 90 * DAY
-    if (h.kind === 'known' || skipped || h.lookedUpAt > now - 30 * DAY || h.shownAt > now - 7 * DAY) excluded.add(root)
+    const skipped = h.kind === 'skip' && activeFeedback(h, now)
+    if (isExcludedByHistory(h, now)) excluded.add(root)
     if (h.feedbackWord && h.word !== h.feedbackWord) continue
     const level = band(h.word)
     if (level === undefined) continue
     if (h.kind === 'known') known.push(level)
     else if (skipped) votes[level]--
-    else if (h.shownAt && h.lookedUpAt >= h.shownAt) votes[level] += profile.excluded.has(h.word) ? 2 : 1
+    else if (h.shownAt && h.lookedUpAt >= h.shownAt) votes[level] += (profile.collected ?? profile.excluded).has(h.word) ? 2 : 1
   }
   const median = (values: number[]) => values.sort((a, b) => a - b)[Math.floor(values.length / 2)]
   let target = CEFR_LEVELS.indexOf(profile.targetLevel)
@@ -130,8 +132,10 @@ export function rankCorpus(pool: CorpusCandidate[], profile: CorpusProfile, now:
   })
   const seen = new Set<string>()
   return found.sort((a, b) => b.score - a.score || a.item.word.localeCompare(b.item.word)).flatMap(({ item, root }) => {
-    if (seen.has(root)) return []
+    const forms = (item.forms || []).map(corpusFamily)
+    if (seen.has(root) || forms.some(form => seen.has(form))) return []
     seen.add(root)
+    for (const form of forms) seen.add(form)
     return [item]
   })
 }

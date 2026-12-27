@@ -36,9 +36,15 @@ export const IPC = {
 
   // ---------- vocab ----------
   VocabList: 'vocab:list',
+  ReadingMarks: 'vocab:reading-marks',
+  HasVocabWord: 'vocab:has-word',
+  StudySnapshot: 'review:study-snapshot',
+  StudyPage: 'review:study-page',
   VocabViewQuery: 'vocab:view-query',
   VocabViewEntry: 'vocab:view-entry',
   VocabExport: 'vocab:export',
+  VocabImportStage: 'vocab:import-stage',
+  VocabImportFinish: 'vocab:import-finish',
   VocabAdd: 'vocab:add', // VocabSelection[] + 原文，必须携带每个目标的位置
   VocabUpdateNote: 'vocab:update-note',
   VocabDelete: 'vocab:delete',
@@ -65,3 +71,64 @@ export const IPC = {
 } as const
 
 export type IpcChannel = (typeof IPC)[keyof typeof IPC]
+
+import type { RendererApi } from './types'
+
+/** 双端调用白名单。事件订阅和平台信息无法经 invoke 调用。 */
+export type CommandName = {
+  [K in keyof RendererApi]: RendererApi[K] extends (...args: never[]) => Promise<unknown> ? K : never
+}[keyof RendererApi]
+export type Commands = {
+  [K in CommandName]: (...args: Parameters<RendererApi[K]>) =>
+    ReturnType<RendererApi[K]> | Awaited<ReturnType<RendererApi[K]>>
+}
+export const COMMANDS = {
+  getSettings: IPC.SettingsGet,
+  setSettings: IPC.SettingsSet,
+  testConnection: IPC.LlmTestConnection,
+  lookupWord: IPC.LlmLookup,
+  lookupRecommendation: IPC.RecommendationLookup,
+  abortLookup: IPC.LlmLookupAbort,
+  saveLookup: IPC.LookupSave,
+  getRecommendations: IPC.RecommendationGet,
+  abortRecommendations: IPC.RecommendationAbort,
+  recommendationFeedback: IPC.RecommendationFeedback,
+  undoRecommendationFeedback: IPC.RecommendationUndo,
+  setRecommendationPreference: IPC.RecommendationPreference,
+  importCorpus: IPC.CorpusImport,
+  setCorpusMode: IPC.CorpusMode,
+  advanceCorpusReview: IPC.CorpusAdvance,
+  pauseCorpusReview: IPC.CorpusPause,
+  discardCorpusReview: IPC.CorpusDiscard,
+  reviewCorpusWords: IPC.CorpusReviewExisting,
+  removeCorpusWords: IPC.CorpusRemoveMany,
+  removeCorpusWord: IPC.CorpusRemove,
+  translate: IPC.LlmTranslate,
+  abortTranslate: IPC.LlmTranslateAbort,
+  listVocab: IPC.VocabList,
+  getReadingMarks: IPC.ReadingMarks,
+  hasVocabWord: IPC.HasVocabWord,
+  studySnapshot: IPC.StudySnapshot,
+  studyPage: IPC.StudyPage,
+  queryVocabView: IPC.VocabViewQuery,
+  getVocabViewEntry: IPC.VocabViewEntry,
+  exportVocab: IPC.VocabExport,
+  stageVocabImport: IPC.VocabImportStage,
+  finishVocabImport: IPC.VocabImportFinish,
+  addVocab: IPC.VocabAdd,
+  updateVocabNote: IPC.VocabUpdateNote,
+  deleteVocab: IPC.VocabDelete,
+  regenerateDetail: IPC.LlmRegenerateDetail,
+  reviewOverview: IPC.ReviewOverview,
+  startReview: IPC.ReviewStart,
+  getReview: IPC.ReviewGet,
+  revealReview: IPC.ReviewReveal,
+  rateReview: IPC.ReviewRate,
+  skipReview: IPC.ReviewSkip,
+  undoReview: IPC.ReviewUndo,
+  endReview: IPC.ReviewEnd,
+  setAlwaysOnTop: IPC.WindowSetAlwaysOnTop,
+  setOpacity: IPC.WindowSetOpacity,
+  minimizeWindow: IPC.WindowMinimize,
+  closeWindow: IPC.WindowClose
+} as const satisfies Record<CommandName, IpcChannel>

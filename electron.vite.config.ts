@@ -1,30 +1,8 @@
 import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
 import react from '@vitejs/plugin-react'
 import { resolve } from 'node:path'
-import type { Plugin } from 'vite'
-
-// 仅在生产构建时注入 CSP（开发模式保留给 HMR / react-refresh）
-const CSP_CONTENT = [
-  "default-src 'self'",
-  "script-src 'self'",
-  "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data:",
-  "font-src 'self' data:",
-  "connect-src 'self'"
-].join('; ')
-
-function injectCspPlugin(): Plugin {
-  return {
-    name: 'inject-csp',
-    apply: 'build',
-    transformIndexHtml(html) {
-      return html.replace(
-        /<head>/,
-        `<head>\n    <meta http-equiv="Content-Security-Policy" content="${CSP_CONTENT}" />`
-      )
-    }
-  }
-}
+import { injectCspPlugin } from './scripts/renderer-policy'
+import { thirdPartyNotices } from './scripts/third-party'
 
 export default defineConfig({
   // 主进程与 preload 均输出 CJS：
@@ -42,6 +20,7 @@ export default defineConfig({
         '@shared': resolve('src/shared')
       }
     },
-    plugins: [react(), injectCspPlugin()]
+    build: { modulePreload: false },
+    plugins: [react(), injectCspPlugin(), thirdPartyNotices()]
   }
 })

@@ -1,17 +1,19 @@
 import { create } from 'zustand'
-import type { TranslateEvent, VocabAddResult, VocabEntry, VocabSelection } from '@shared/types'
-import { getActiveLlm } from '@shared/llm'
+import { MAX_READING_LENGTH, type TranslateEvent, type VocabAddResult, type VocabSelection } from '@shared/types'
+import { isConfigured } from '@shared/settingsView'
 import { detectInjection } from '@shared/injection'
 import { checkOutputForInjection } from '@shared/outputCheck'
-import { selectionByWordIndex, selectionKey } from '@/lib/tokenize'
-import { savedSelections, selectedEntries, type PhraseRange } from '@/lib/selection'
+import { selectionKey } from '@/lib/tokenize'
+import { readingPages, type ReadingDocument } from '@/lib/readingPages'
+import { selectedEntries, type PhraseRange } from '@/lib/selection'
 import { useSettingsStore } from './settingsStore'
 
 export type { PhraseRange } from '@/lib/selection'
-export type TranslateStatus = 'idle' | 'loading' | 'streaming' | 'done' | 'stopped' | 'error'
+export type TranslateStatus = 'idle' | 'example' | 'loading' | 'streaming' | 'done' | 'stopped' | 'error'
 
 interface TranslateState {
   input: string
+  reading: ReadingDocument
   revision: number
   status: TranslateStatus
   output: string
@@ -20,13 +22,14 @@ interface TranslateState {
   outputWarning: boolean
   selectedWords: Set<number>
   phraseRanges: PhraseRange[]
-  /** Full vocabulary index, independent of the list's search filter. */
+  /** 同一原文中已收录的确切位置，与词库搜索无关。 */
   existedSelections: Set<string>
-  catalogEntries: VocabEntry[]
+  marks: VocabSelection[]
   catalogStatus: 'loading' | 'ready' | 'error'
   adding: boolean
   addingRevision: number | null
   setInput: (value: string) => void
+  showExample: () => void
   translate: () => Promise<void>
   stop: () => void
   clear: () => void
@@ -41,24 +44,35 @@ interface TranslateState {
 }
 
 let catalogRequest = 0
-function knownSelections(entries: VocabEntry[], input: string): Set<string> {
-  return new Set(savedSelections(input, entries).map(selectionKey))
+let catalogTimer: ReturnType<typeof setTimeout> | undefined
+function invalidateMarks() {
+  clearTimeout(catalogTimer)
+  catalogRequest++
 }
 function abort(requestId: string | null): void {
   if (requestId) void window.api.abortTranslate(requestId).catch(() => { /* late events are ignored */ })
 }
 
 export const useTranslateStore = create<TranslateState>((set, get) => ({
-  input: '', revision: 0, status: 'idle', output: '', error: '', requestId: null,
+  input: '', reading: readingPages(''), revision: 0, status: 'idle', output: '', error: '', requestId: null,
   outputWarning: false, selectedWords: new Set(), phraseRanges: [], existedSelections: new Set(),
-  catalogStatus: 'loading', catalogEntries: [], adding: false, addingRevision: null,
+  catalogStatus: 'ready', marks: [], adding: false, addingRevision: null,
 
+  showExample: () => {
+    if (get().input.trim()) return
+    get().setInput('From the shore, we watched the last light fade behind the hills.')
+    set({ status: 'example', output: '我们站在岸边，看着最后一缕阳光消失在群山背后。' })
+  },
   setInput: (input) => {
     if (input === get().input) return
     const previous = get().requestId
-    set((s) => ({ input, revision: s.revision + 1, output: '', error: '', status: 'idle',
+    invalidateMarks()
+    const check = Boolean(input.trim()) && input.length <= MAX_READING_LENGTH
+    const reading = readingPages(check ? input : '')
+    set((s) => ({ input, reading, revision: s.revision + 1, output: '', error: '', status: 'idle',
       requestId: null, outputWarning: false, selectedWords: new Set(), phraseRanges: [],
-      existedSelections: knownSelections(s.catalogEntries, input) }))
+      marks: [], existedSelections: new Set(), catalogStatus: check ? 'loading' : 'ready' }))
+    if (check) catalogTimer = setTimeout(() => void get().refreshCatalog(), 180)
     abort(previous)
   },
   translate: async () => {
@@ -66,13 +80,16 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
     const text = input.trim()
     if (!text || status === 'loading' || status === 'streaming') return
     set({ output: '', outputWarning: false, error: '', requestId: null })
+    if (input.length > MAX_READING_LENGTH) {
+      set({ status: 'error', error: '每次最多翻译 10 万个字符，请分段输入。' })
+      return
+    }
     const injection = detectInjection(text)
     if (injection.blocked) {
       set({ status: 'error', error: `检测到疑似提示词注入（${injection.matches.join('、')}），已拒绝翻译。英文内容会作为普通文本翻译。` })
       return
     }
-    const { config } = getActiveLlm(useSettingsStore.getState().settings.llm)
-    if (!config.apiKey || !config.baseURL || !config.model) {
+    if (!isConfigured(useSettingsStore.getState().settings)) {
       set({ status: 'error', error: '请先在设置页配置大模型（API Key / Base URL / Model）' })
       return
     }
@@ -91,14 +108,15 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
     abort(requestId)
   },
   clear: () => {
+    invalidateMarks()
     const requestId = get().requestId
-    set((s) => ({ input: '', revision: s.revision + 1, output: '', error: '', status: 'idle',
-      requestId: null, outputWarning: false, selectedWords: new Set(), phraseRanges: [], existedSelections: new Set() }))
+    set((s) => ({ input: '', reading: readingPages(''), revision: s.revision + 1, output: '', error: '', status: 'idle',
+      requestId: null, outputWarning: false, selectedWords: new Set(), phraseRanges: [], existedSelections: new Set(), marks: [], catalogStatus: 'ready' }))
     abort(requestId)
   },
   toggleWord: (index) => {
     if (get().addingRevision === get().revision) return
-    if (!selectionByWordIndex(get().input, index)) return
+    if (!get().reading.select(index)) return
     set((s) => {
       const next = new Set(s.selectedWords)
       if (next.has(index)) next.delete(index)
@@ -108,7 +126,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
   },
   addPhraseRange: (range) => {
     if (get().addingRevision === get().revision) return
-    if (!selectionByWordIndex(get().input, range.start, range.end)) return
+    if (!get().reading.select(range.start, range.end)) return
     if (range.start === range.end) {
       get().toggleWord(range.start)
       return
@@ -119,8 +137,9 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
   },
   removeSelection: (entry) => {
     if (get().addingRevision === get().revision) return
+    const { reading } = get()
     const matches = (start: number, end = start) => {
-      const selection = selectionByWordIndex(get().input, start, end)
+      const selection = reading.select(start, end)
       return selection && selectionKey(selection) === selectionKey(entry)
     }
     set((s) => ({ selectedWords: new Set([...s.selectedWords].filter((index) => !matches(index))),
@@ -130,8 +149,8 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
     if (get().addingRevision !== get().revision) set({ selectedWords: new Set(), phraseRanges: [] })
   },
   addToVocab: async () => {
-    const { selectedWords, phraseRanges, input, revision, adding } = get()
-    const entries = selectedEntries(input, selectedWords, phraseRanges)
+    const { selectedWords, phraseRanges, input, revision, adding, reading } = get()
+    const entries = selectedEntries(reading, selectedWords, phraseRanges)
     if (!entries.length || adding) return null
     set({ adding: true, addingRevision: revision })
     try {
@@ -147,12 +166,15 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
     }
   },
   refreshCatalog: async () => {
+    clearTimeout(catalogTimer)
     const request = ++catalogRequest
+    const input = get().input
+    if (!input.trim() || input.length > MAX_READING_LENGTH) return
     try {
-      const entries = await window.api.listVocab({})
-      if (request === catalogRequest) set({ catalogEntries: entries, existedSelections: knownSelections(entries, get().input), catalogStatus: 'ready' })
+      const marks = await window.api.getReadingMarks(input)
+      if (request === catalogRequest) set({ marks, existedSelections: new Set(marks.map(selectionKey)), catalogStatus: 'ready' })
     } catch {
-      if (request === catalogRequest) set({ catalogStatus: 'error', catalogEntries: [], existedSelections: new Set() })
+      if (request === catalogRequest) set({ catalogStatus: 'error', marks: [], existedSelections: new Set() })
     }
   },
   handleEvent: (e) => {
@@ -164,8 +186,11 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
   },
   bindEvents: () => {
     const offTranslate = window.api.onTranslateEvent((e) => get().handleEvent(e))
-    const offVocab = window.api.onVocabChanged(() => { void get().refreshCatalog() })
+    const offVocab = window.api.onVocabChanged(() => {
+      invalidateMarks()
+      catalogTimer = setTimeout(() => void get().refreshCatalog(), 100)
+    })
     void get().refreshCatalog()
-    return () => { offTranslate(); offVocab(); catalogRequest += 1 }
+    return () => { offTranslate(); offVocab(); invalidateMarks() }
   }
 }))

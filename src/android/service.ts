@@ -2,32 +2,26 @@ import './compat'
 import './native'
 import { initDatabase, flushDatabase } from './database'
 import { getSettings } from './settings'
-import { handlers } from './host'
+import { createAndroidHandlers } from './host'
 import { receiveNetwork, nativeFetch } from './network'
 import { receiveExport } from './exporter'
-import { decodeArguments } from './rpc'
-import { registerIpcHandlers } from '../main/ipc'
+import { deliver } from './delivery'
 import { setFetchImpl } from '../main/llm/client'
 import { enqueueAllPending } from '../main/services/vocabService'
 
+let handlers: ReturnType<typeof createAndroidHandlers>
 Object.assign(window, {
   receiveNetwork, receiveExport,
-  flushStorage: () => flushDatabase(),
-  invokeService: async (request: { id: string; channel: string; args: unknown[]; undefinedArgs?: number[] }) => {
-    try {
-      const handler = handlers.get(request.channel)
-      if (!handler) throw Error('不支持的操作')
-      const value = await handler({}, ...decodeArguments(request))
-      flushDatabase()
-      AndroidHost.post(JSON.stringify({ id: request.id, value }))
-    } catch (e) { AndroidHost.post(JSON.stringify({ id: request.id, error: (e as Error).message })) }
-  }
+  flushStorage: () => {
+    try { flushDatabase() } catch { /* 持久化层已告警并安排重试。 */ }
+  },
+  invokeService: (request: Parameters<typeof deliver>[1]) => deliver(handlers, request)
 })
 async function boot() {
   setFetchImpl(nativeFetch)
   getSettings()
   await initDatabase()
-  registerIpcHandlers()
+  handlers = createAndroidHandlers()
   AndroidHost.post(JSON.stringify({ ready: true }))
   enqueueAllPending()
 }

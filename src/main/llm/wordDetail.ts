@@ -1,16 +1,13 @@
-import type { LlmSettings, VocabSelection, WordSenseHint } from '../../shared/types'
+import { MAX_READING_LENGTH, type LlmSettings, type VocabSelection, type WordSenseHint } from '../../shared/types'
 import { selectionFromOffsets } from '../../shared/tokenize'
 import { getActiveLlm } from '../../shared/llm'
 import { detectInjection } from '../../shared/injection'
 import { chatCompletion, LlmError } from './client'
 import { buildDetailSystemPrompt, buildDetailUserPrompt } from './prompts'
 
-/**
- * 生词详情生成（非流式）
- * - 模型返回 JSON → 容错解析（截取首个 { 至末个 }，字段级兜底空值，绝不抛异常打断队列）
- * - 组装固定 Markdown 模板（与需求文档格式一致）
- * - 本文件不依赖 electron，可纯 node 验证
- */
+// A response can be valid protocol JSON yet unsuitable for storage or Markdown.
+// Keep ample room for examples and bilingual explanations from either provider.
+const MAX_DETAIL_CHARS = 64 * 1024
 
 export interface DetailFields {
   phonetic: string
@@ -43,7 +40,7 @@ export function extractJsonObject(text: string): string | null {
 }
 
 function asString(v: unknown): string {
-  return typeof v === 'string' ? v.trim() : ''
+  return typeof v === 'string' ? v.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '').trim() : ''
 }
 
 function asStringArray(v: unknown): string[] {
@@ -69,6 +66,7 @@ function asExamples(v: unknown): { en: string; zh: string }[] {
  * 任何失败路径都返回字段为空的 DetailFields（不抛异常）
  */
 export function parseDetailJson(content: string): DetailFields {
+  if (content.length > MAX_DETAIL_CHARS) return EMPTY_DETAIL
   const raw = extractJsonObject(content)
   if (!raw) return EMPTY_DETAIL
   let obj: unknown
@@ -141,11 +139,16 @@ export interface GeneratedDetail {
   detail: string
 }
 
-/**
- * 调用大模型生成词条详情
- * - maxTokens 800 / 超时 60s（网络层错误抛 LlmError，由调用方队列捕获置 failed）
- * - 内容完全解析不出时抛 LlmError（可重试），字段级缺失则兜底空值正常返回
- */
+function detailPrompt(word: string, context: string, selection?: VocabSelection, sense?: WordSenseHint): string {
+  // The original source stays in the repository. Filter the outgoing copy,
+  // including any focus snippets and model-suggested sense.
+  const safeContext = context.length <= MAX_READING_LENGTH && !detectInjection(context).blocked ? context : ''
+  const matched = safeContext && selection ? selectionFromOffsets(safeContext, selection) : null
+  const safeSelection = matched && matched.text === selection?.text ? matched : undefined
+  const safeSense = sense && !detectInjection(JSON.stringify(sense)).blocked ? sense : undefined
+  return buildDetailUserPrompt(word, safeContext, safeSelection, safeSense)
+}
+
 export async function generateWordDetail(
   word: string,
   contextSentence: string,
@@ -154,17 +157,13 @@ export async function generateWordDetail(
   selection?: VocabSelection,
   sense?: WordSenseHint
 ): Promise<GeneratedDetail> {
-  // 原句命中注入检测则省略（仅歧义用途，省略零成本；单词本身照常生成）
-  const safeContext = detectInjection(contextSentence).blocked ? '' : contextSentence
-  const matched = safeContext && selection ? selectionFromOffsets(safeContext, selection) : null
-  const safeSelection = matched?.text === selection?.text ? matched || undefined : undefined
   // anthropic 思考型模型需预留 thinking 预算，max_tokens 加大
   const maxTokens = getActiveLlm(settings).type === 'anthropic' ? 2000 : 800
   const content = await chatCompletion(
     settings,
     [
       { role: 'system', content: buildDetailSystemPrompt() },
-      { role: 'user', content: buildDetailUserPrompt(word, safeContext, safeSelection, sense && !detectInjection(JSON.stringify(sense)).blocked ? sense : undefined) }
+      { role: 'user', content: detailPrompt(word, contextSentence, selection, sense) }
     ],
     { maxTokens, timeoutMs: 60_000, signal }
   )

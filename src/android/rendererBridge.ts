@@ -1,5 +1,7 @@
 /** Electron preload runs unchanged against this strictly limited Android UI transport. */
 import { IPC } from '../shared/ipc'
+import { IMPORT_CHUNK_CHARS } from '../shared/types'
+import { sendNote, type NotePart } from './noteTransfer'
 import { encodeArguments } from './rpc'
 declare global { interface Window { AndroidUI: { post: (message: string) => void; clipboard: (operation: string, value: string) => string } } }
 const pending = new Map<string, { resolve: (value: any) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>()
@@ -14,16 +16,31 @@ Object.assign(window, { receiveHost: (message: { id?: string; event?: string; va
     if (message.error) call.reject(Error(message.error)); else call.resolve(message.value)
   }
 } })
-export type IpcRendererEvent = unknown
-export const ipcRenderer = {
-  invoke: (channel: string, ...args: unknown[]) => new Promise<any>((resolve, reject) => {
+function post(channel: string, args: unknown[], notePart?: NotePart) {
+  return new Promise<any>((resolve, reject) => {
     const id = crypto.randomUUID()
     // The system document picker may stay open indefinitely.
     const timeout = channel === IPC.VocabExport ? 24 * 60 * 60_000 : 180_000
     const timer = setTimeout(() => { pending.delete(id); reject(Error('操作超时，请重试')) }, timeout)
     pending.set(id, { resolve, reject, timer })
-    window.AndroidUI.post(JSON.stringify({ id, channel, ...encodeArguments(args) }))
-  }),
+    try {
+      window.AndroidUI.post(JSON.stringify({ id, channel, ...encodeArguments(args), notePart }))
+    } catch (error) {
+      clearTimeout(timer)
+      pending.delete(id)
+      reject(error)
+    }
+  })
+}
+
+export type IpcRendererEvent = unknown
+export const ipcRenderer = {
+  invoke(channel: string, ...args: unknown[]) {
+    if (channel === IPC.VocabUpdateNote && typeof args[1] === 'string' && args[1].length > IMPORT_CHUNK_CHARS) {
+      return sendNote(args[1], (text, part) => post(channel, [args[0], text], part))
+    }
+    return post(channel, args)
+  },
   on: (event: string, cb: (...args: any[]) => void) => { if (!listeners.has(event)) listeners.set(event, new Set()); listeners.get(event)!.add(cb) },
   removeListener: (event: string, cb: (...args: any[]) => void) => { listeners.get(event)?.delete(cb) }
 }

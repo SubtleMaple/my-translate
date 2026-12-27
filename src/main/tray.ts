@@ -2,6 +2,7 @@ import { app, Menu, Tray } from 'electron'
 import { join } from 'node:path'
 
 import { IPC } from '../shared/ipc'
+import { preview, title } from './identity'
 import { updateSettings } from './settings'
 import { forceQuit, getMainWindow, showMainWindow } from './window'
 
@@ -19,7 +20,7 @@ function trayIconPath(): string {
 
 export function createTray(): void {
   tray = new Tray(trayIconPath())
-  tray.setToolTip('英汉翻译 · 生词本')
+  tray.setToolTip(title + ' · 英汉翻译与生词本')
   tray.on('click', () => {
     const win = getMainWindow()
     if (win?.isVisible()) {
@@ -63,7 +64,7 @@ export function refreshTrayMenu(): void {
     },
     { type: 'separator' },
     {
-      label: '退出',
+      label: preview ? '退出预览版' : '退出',
       click: () => forceQuit()
     }
   ])

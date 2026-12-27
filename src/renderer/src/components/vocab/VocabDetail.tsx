@@ -1,189 +1,146 @@
-import { useEffect, useState } from 'react'
+import { useRef, useState } from 'react'
 import { AlertCircle, Loader2, NotebookPen, RefreshCw, Trash2 } from 'lucide-react'
-import ReactMarkdown from 'react-markdown'
-import remarkGfm from 'remark-gfm'
 import { toast } from 'sonner'
-
+import type { VocabEntry } from '@shared/types'
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle
-} from '@/components/ui/dialog'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Textarea } from '@/components/ui/textarea'
-import type { VocabEntry } from '@shared/types'
-import { selectionFromOffsets } from '@shared/tokenize'
+import { errorMessage } from '@/lib/message'
+import { useVocabStore } from '@/stores/vocabStore'
+import { VocabDefinition } from './VocabDefinition'
+import { VocabSources } from './VocabSources'
 
-/**
- * 生词完整详情：原句回顾 + Markdown 渲染 + 个人备注 + 删除/重新生成
- */
-export function VocabDetail({ entry }: { entry: VocabEntry }) {
-  const [note, setNote] = useState(entry.note)
-  const [saving, setSaving] = useState(false)
-  const [deleting, setDeleting] = useState(false)
-  const [deleteOpen, setDeleteOpen] = useState(false)
-  const [regenerating, setRegenerating] = useState(false)
+function Definition({ entry }: { entry: VocabEntry }) {
+  const [retrying, setRetrying] = useState(false)
 
-  useEffect(() => {
-    setNote(entry.note)
-  }, [entry.note])
-
-  const saveNote = async () => {
-    if (note === entry.note) return
-    setSaving(true)
-    try {
-      await window.api.updateVocabNote(entry.id, note.trim())
-      toast.success('备注已保存')
-    } catch {
-      toast.error('备注保存失败')
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const confirmDelete = async () => {
-    setDeleting(true)
-    try {
-      await window.api.deleteVocab(entry.id)
-      toast.success(`已删除「${entry.word}」`)
-      setDeleteOpen(false)
-    } catch {
-      toast.error('删除失败')
-    } finally {
-      setDeleting(false)
-    }
-  }
-
-  const regenerate = async () => {
-    setRegenerating(true)
+  async function regenerate() {
+    if (retrying) return
+    setRetrying(true)
     try {
       await window.api.regenerateDetail(entry.id)
       toast.success('已开始重新生成详情')
     } catch {
       toast.error('重新生成失败，请重试')
     } finally {
-      setRegenerating(false)
+      setRetrying(false)
     }
   }
 
-  return (
-    <div className="min-w-0 space-y-3 break-words pt-3 [overflow-wrap:anywhere]">
-      {!!entry.sources?.length && (
-        <details className="rounded-lg bg-primary/5 px-3 py-2 text-xs leading-relaxed">
-          <summary className="cursor-pointer text-primary">摘录来源 · {entry.sources.length} 个词形 / 语境</summary>
-          <div className="mt-2 max-h-48 space-y-3 overflow-y-auto">
-            {entry.sources.map((source, index) => {
-              const selection = source.selection && selectionFromOffsets(source.context, source.selection)
-              return (
-              <div key={index}>
-                <p className="font-medium">{source.original} → {source.word}</p>
-                <p className="text-muted-foreground">{source.explanation}</p>
-                {source.context && <p className="mt-1 whitespace-pre-wrap text-muted-foreground">{selection ? <>
-                  {source.context.slice(0, selection.start)}<mark className="rounded bg-primary/15 px-0.5 font-medium text-primary">{source.context.slice(selection.start, selection.end)}</mark>{source.context.slice(selection.end)}
-                </> : source.context}</p>}
-              </div>
-            )})}
-          </div>
-        </details>
-      )}
-      {entry.contextSentence && (
-        <div className="max-h-40 overflow-y-auto whitespace-pre-wrap rounded-md bg-muted/60 px-3 py-2 text-xs italic leading-relaxed text-muted-foreground">
-          “{entry.contextSentence}”
-        </div>
-      )}
+  if (entry.status === 'pending') return <div className="space-y-2 py-1">
+    <Skeleton className="h-3 w-3/4" />
+    <Skeleton className="h-3 w-full" />
+    <p role="status" className="caption flex items-center gap-1.5">
+      <Loader2 className="size-3.5 animate-spin" />正在生成音标、释义和例句…
+    </p>
+  </div>
 
-      {entry.status === 'pending' && (
-        <div className="space-y-2 py-2">
-          <Skeleton className="h-4 w-3/4" />
-          <Skeleton className="h-4 w-full" />
-          <Skeleton className="h-4 w-2/3" />
-          <div className="flex items-center gap-1.5 pt-1 text-xs text-muted-foreground">
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            正在生成音标、释义、例句…
-          </div>
-        </div>
-      )}
+  if (entry.status === 'failed') return <div role="alert" className="space-y-2 rounded-xl border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
+    <p className="flex max-h-40 items-start gap-2 overflow-y-auto">
+      <AlertCircle className="mt-0.5 size-4 shrink-0" />{entry.failReason || '详情生成失败'}
+    </p>
+    <Button size="sm" variant="outline" disabled={retrying} onClick={() => void regenerate()}>
+      <RefreshCw className={retrying ? 'animate-spin' : ''} />重新生成
+    </Button>
+  </div>
 
-      {entry.status === 'failed' && (
-        <div className="flex flex-wrap items-start justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">
-          <span className="flex max-h-40 min-w-0 basis-full items-start gap-1.5 overflow-y-auto">
-            <AlertCircle className="h-4 w-4 shrink-0" />
-            {entry.failReason || '详情生成失败'}
-          </span>
-          <Button size="sm" variant="ghost" disabled={regenerating} className="shrink-0 text-destructive" onClick={() => void regenerate()}>
-            <RefreshCw className="mr-1 h-3.5 w-3.5" />
-            重新生成
-          </Button>
-        </div>
-      )}
+  return entry.detail ? <VocabDefinition text={entry.detail} /> : <p className="caption">暂无详情内容</p>
+}
 
-      {entry.status === 'ready' && entry.detail && (
-        <div className="prose prose-sm min-w-0 max-w-none overflow-x-auto dark:prose-invert prose-pre:max-w-full prose-pre:overflow-x-auto prose-table:block prose-table:overflow-x-auto">
-          <ReactMarkdown remarkPlugins={[remarkGfm]}>{entry.detail}</ReactMarkdown>
-        </div>
-      )}
+function Notes({ entry }: { entry: VocabEntry }) {
+  const draft = useVocabStore(state => state.drafts.get(entry.id))
+  const edit = useVocabStore(state => state.editNote)
+  const [busy, setBusy] = useState<'save' | 'delete' | null>(null)
+  const [deleteOpen, setDeleteOpen] = useState(false)
+  const [saveError, setSaveError] = useState('')
+  const pending = useRef(false)
+  const note = draft ?? entry.note
+  const dirty = note !== entry.note
+  const statusId = 'note-status-' + entry.id
 
-      {entry.status === 'ready' && !entry.detail && (
-        <p className="py-2 text-sm text-muted-foreground">暂无详情内容</p>
-      )}
+  function change(value: string) {
+    setSaveError('')
+    edit(entry.id, value === entry.note ? null : value)
+  }
 
-      <div className="space-y-1.5 border-t pt-2.5">
-        <div className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
-          <NotebookPen className="h-3.5 w-3.5" />
-          我的备注
-        </div>
-        <Textarea
-          value={note}
-          onChange={(e) => setNote(e.target.value)}
-          placeholder="记录自己的记忆方法、易错点…"
-          aria-label={`为 ${entry.word} 添加备注`}
-          className="min-h-16 resize-none text-sm"
-        />
-        <div className="flex items-center justify-between">
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={note === entry.note || saving}
-            onClick={() => void saveNote()}
-          >
-            {saving && <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />}
-            保存备注
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            className="text-destructive hover:text-destructive"
-            onClick={() => setDeleteOpen(true)}
-          >
-            <Trash2 className="mr-1 h-3.5 w-3.5" />
-            删除
-          </Button>
-        </div>
-      </div>
+  async function commit(action: 'save' | 'delete') {
+    if (pending.current || (action === 'save' && !dirty)) return
+    pending.current = true
+    setBusy(action)
+    try {
+      if (action === 'save') {
+        setSaveError('')
+        await window.api.updateVocabNote(entry.id, note)
+        edit(entry.id, null, note)
+        toast.success('备注已保存')
+      } else {
+        await window.api.deleteVocab(entry.id)
+        edit(entry.id, null)
+        setDeleteOpen(false)
+        toast.success(entry.word.length <= 28 ? '已删除「' + entry.word + '」' : '词条已删除')
+      }
+    } catch (error) {
+      if (action === 'save') {
+        const reason = errorMessage(error, '暂时无法写入，请检查存储空间后重试。')
+        setSaveError(reason)
+        toast.error('备注保存失败', { description: reason })
+      } else toast.error('删除失败，请重试')
+    } finally {
+      pending.current = false
+      setBusy(null)
+    }
+  }
 
-      <Dialog open={deleteOpen} onOpenChange={(open) => { if (!deleting) setDeleteOpen(open) }}>
-        <DialogContent className="max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-sm overflow-y-auto break-words [overflow-wrap:anywhere]">
+  return <section className="space-y-2 border-t pt-3">
+    <label htmlFor={'note-' + entry.id} className="flex items-center gap-1.5 text-[13px] font-medium">
+      <NotebookPen className="size-4" />我的备注
+    </label>
+    <Textarea id={'note-' + entry.id} value={note} disabled={!!busy} spellCheck={note.length > 10_000 ? false : undefined}
+      aria-describedby={dirty ? statusId : undefined}
+      onChange={event => change(event.target.value)}
+      onKeyDown={event => {
+        if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) {
+          event.preventDefault()
+          void commit('save')
+        }
+      }}
+      placeholder="记录记忆方法或易错点…" aria-label={'为 ' + entry.word + ' 添加备注'}
+      className="min-h-20 resize-y rounded-xl bg-background/50 text-sm leading-6 shadow-none" />
+    {dirty && (saveError ? <div role="alert" id={statusId} className="space-y-1 text-xs leading-5 text-destructive">
+      <p>{saveError} 草稿仍在本次运行中保留。</p>
+      {note.includes('\0') && <Button size="sm" variant="outline" onClick={() => change(note.replace(/\0/g, ''))}>移除空字符</Button>}
+    </div> : <p id={statusId} className="caption">{busy === 'save' ? '正在保存备注…' : '尚未保存。退出应用前请保存备注。'}</p>)}
+    <div className="flex flex-wrap items-center gap-2">
+      <Button size="sm" variant={dirty ? 'default' : 'outline'} disabled={!dirty || !!busy}
+        title="Ctrl + Enter 保存" onClick={() => void commit('save')}>
+        {busy === 'save' && <Loader2 className="animate-spin" />}保存备注
+      </Button>
+      {dirty && <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => change(entry.note)}>还原</Button>}
+      <Dialog open={deleteOpen} onOpenChange={open => { if (!pending.current) setDeleteOpen(open) }}>
+        <DialogTrigger asChild>
+          <Button size="sm" variant="ghost" disabled={!!busy} className="ml-auto text-destructive hover:text-destructive"><Trash2 />删除</Button>
+        </DialogTrigger>
+        <DialogContent className="max-w-sm [overflow-wrap:anywhere]">
           <DialogHeader>
             <DialogTitle>删除生词</DialogTitle>
-            <DialogDescription>
-              确定删除「{entry.word}」吗？该词及其全部学习资料将被永久移除，无法恢复。
-            </DialogDescription>
+            <DialogDescription>将永久删除「{entry.word}」及它的释义、备注、摘录来源和自测记录。删除后无法恢复。</DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button variant="outline" disabled={deleting} onClick={() => setDeleteOpen(false)}>
-              取消
-            </Button>
-            <Button variant="destructive" disabled={deleting} onClick={() => void confirmDelete()}>
-              {deleting && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}
-              删除
+            <Button variant="outline" disabled={!!busy} onClick={() => setDeleteOpen(false)}>取消</Button>
+            <Button variant="destructive" disabled={!!busy} onClick={() => void commit('delete')}>
+              {busy === 'delete' && <Loader2 className="animate-spin" />}删除
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
     </div>
-  )
+  </section>
+}
+
+export function VocabDetail({ entry }: { entry: VocabEntry }) {
+  return <div className="min-w-0 space-y-4 [overflow-wrap:anywhere]">
+    <VocabSources entry={entry} />
+    <Definition entry={entry} />
+    <Notes key={entry.id} entry={entry} />
+  </div>
 }

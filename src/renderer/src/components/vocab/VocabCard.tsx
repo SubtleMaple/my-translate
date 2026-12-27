@@ -1,60 +1,71 @@
-import { ChevronDown } from 'lucide-react'
-
-import { Badge } from '@/components/ui/badge'
-import { Card } from '@/components/ui/card'
-import { Skeleton } from '@/components/ui/skeleton'
+import { memo, useLayoutEffect, useRef } from 'react'
+import { ChevronDown, Loader2, NotebookPen } from 'lucide-react'
+import type { VocabViewItem } from '@shared/types'
+import { LEARNING_LABELS, riskLabel } from '@shared/learning'
 import { formatRelativeTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
-import type { VocabViewEntry } from '@shared/types'
 import { useVocabStore } from '@/stores/vocabStore'
-import { VocabDetail } from './VocabDetail'
-import { LearningBadge, LearningInfo } from './LearningInfo'
+import { LearningBadge } from './LearningInfo'
+import { VocabEntryPanel } from './VocabEntryPanel'
 
-/** 折叠按钮与详情中的操作分离，键盘和鼠标均可展开。 */
-export function VocabCard({ entry }: { entry: VocabViewEntry }) {
-  const expandedId = useVocabStore((s) => s.expandedId)
-  const toggleExpand = useVocabStore((s) => s.toggleExpand)
-  const expanded = expandedId === entry.id
+export const VocabCard = memo(function VocabCard({ entry }: { entry: VocabViewItem }) {
+  const expanded = useVocabStore(s => s.expandedId === entry.id)
+  const toggle = useVocabStore(s => s.toggleExpand)
+  const { learning, status } = entry
+  const stage = learning.unavailable ? '学习记录暂不可用' : LEARNING_LABELS[learning.stage]
+  const detailId = 'vocab-detail-' + entry.id
+  const toggleRef = useRef<HTMLButtonElement>(null)
 
-  return (
-    <Card className={cn('min-w-0 overflow-hidden transition-colors', expanded && 'border-primary/40')}>
-      <button
-        type="button"
-        className="block w-full rounded-lg p-3 text-left transition-colors hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-        aria-expanded={expanded}
-        aria-controls={`vocab-detail-${entry.id}`}
-        aria-label={`${entry.word}，${expanded ? '收起详情' : '展开详情'}`}
-        onClick={() => toggleExpand(entry.id)}
-      >
-        <span className="flex items-start gap-2">
-          <span className="min-w-0 flex-1 break-words font-semibold [overflow-wrap:anywhere]">{entry.word}</span>
-          <ChevronDown aria-hidden="true" className={cn('mt-0.5 h-4 w-4 shrink-0 text-muted-foreground transition-transform', expanded && 'rotate-180')} />
-        </span>
-        <LearningBadge learning={entry.learning} />
-        <span className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
-          {entry.status === 'pending' && <Badge variant="warning">生成中</Badge>}
-          {entry.status === 'failed' && <Badge variant="destructive">详情待重试</Badge>}
-          <span>摘录 {entry.count} 次</span>
-          <span>{formatRelativeTime(entry.createdAt)}</span>
-        </span>
-        {entry.status === 'pending' ? (
-          <span className="mt-2 block space-y-1.5">
-            <Skeleton className="h-3 w-24" />
-            <Skeleton className="h-3 w-full" />
-          </span>
-        ) : (
-          <>
-            {(entry.phonetic || entry.pos) && <span className="mt-1.5 block break-words text-xs text-muted-foreground [overflow-wrap:anywhere]">{[entry.phonetic, entry.pos].filter(Boolean).join(' · ')}</span>}
-            <span className="mt-1 block break-words text-sm text-muted-foreground [overflow-wrap:anywhere]">{entry.brief || '暂无释义，展开查看状态'}</span>
-          </>
-        )}
-      </button>
-      {expanded && (
-        <div id={`vocab-detail-${entry.id}`} className="min-w-0 border-t px-3 pb-3">
-          <div className="pt-3"><LearningInfo learning={entry.learning} /></div>
-          <VocabDetail entry={entry} />
-        </div>
+  useLayoutEffect(() => {
+    if (expanded && toggleRef.current === document.activeElement) {
+      toggleRef.current?.scrollIntoView({ block: 'nearest' })
+    }
+  }, [expanded])
+
+  return <>
+    <button
+      type="button" data-word-toggle ref={toggleRef}
+      className={cn(
+        'block w-full rounded-xl px-3.5 py-3 text-left transition-colors hover:bg-accent/50 focus-visible:ring-inset sm:px-5 sm:py-4',
+        expanded && 'bg-primary/5 hover:bg-primary/5'
       )}
-    </Card>
-  )
-}
+      aria-expanded={expanded} aria-controls={detailId}
+      aria-label={entry.word + '，' + stage + (expanded ? '，收起详情' : '，展开详情')}
+      aria-describedby={'vocab-summary-' + entry.id + (expanded ? '' : ' vocab-brief-' + entry.id)}
+      onClick={() => toggle(entry.id)}
+    >
+      <span className="flex items-start gap-2">
+        <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2.5 gap-y-0.5 [overflow-wrap:anywhere]">
+          <span lang="en" className={cn('word-headword text-xl font-semibold leading-6 sm:text-[22px]', !expanded && 'line-clamp-2')}>{entry.word}</span>
+          {!expanded && entry.phonetic && <span className="caption line-clamp-1">{entry.phonetic}</span>}
+        </span>
+        <LearningBadge learning={learning} />
+        <ChevronDown aria-hidden className={cn('mt-1 size-4 shrink-0 text-muted-foreground transition-transform', expanded && 'rotate-180')} />
+      </span>
+      {!expanded && (status === 'pending' ? (
+        <span id={'vocab-brief-' + entry.id} className="caption mt-1 flex items-center gap-2"><Loader2 className="size-3.5 animate-spin" />正在生成详情</span>
+      ) : (
+        <span id={'vocab-brief-' + entry.id} className="mt-1 line-clamp-2 text-sm leading-6 [overflow-wrap:anywhere]">
+          {entry.pos && <span className="mr-2 italic text-muted-foreground">{entry.pos}</span>}
+          {entry.brief || (status === 'ready' ? '暂无简释' : '')}
+          {status === 'failed' && <span className="text-destructive">详情待重试</span>}
+        </span>
+      ))}
+      <span id={'vocab-summary-' + entry.id} className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs leading-5 text-muted-foreground">
+        <span>摘录 {entry.count} 次</span>
+        {learning.hasReview && !learning.unavailable && <>
+          <span>自测 {learning.reviewCount} 次{learning.limitedEvidence && ' · 初步'}</span>
+          <span>{riskLabel(learning)}</span>
+        </>}
+        {learning.due && <span className="font-medium text-destructive">已到期</span>}
+        {entry.hasNote && <NotebookPen aria-label="已写备注" className="size-3.5" />}
+        <span className="ml-auto">{formatRelativeTime(entry.createdAt)}</span>
+      </span>
+    </button>
+    {expanded && (
+      <div id={detailId} className="min-w-0 space-y-3 px-3.5 pb-4 pt-3 [overflow-wrap:anywhere] sm:px-5">
+        <VocabEntryPanel id={entry.id} learning={learning} />
+      </div>
+    )}
+  </>
+})

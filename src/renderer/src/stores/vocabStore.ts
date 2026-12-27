@@ -1,19 +1,10 @@
 import { create } from 'zustand'
-
-import type { CloudMetric, LearningFilter, LearningStage, VocabViewEntry, VocabViewMode, VocabSortBy } from '@shared/types'
-import { CLOUD_METRICS, VOCAB_SORTS } from '@shared/learning'
+import type { CloudMetric, LearningFilter, LearningStage, VocabSortBy, VocabViewData, VocabViewMode } from '@shared/types'
 import { useSettingsStore } from './settingsStore'
 import { useReviewStore } from './reviewStore'
 import { useUiStore } from './uiStore'
 
-/**
- * 生词本列表状态
- * - searchInput 即时值 / search 防抖生效值（300ms）
- * - sortBy 持久化到 settings.vocab.sortBy（主进程负责落盘）
- * - 广播 VocabChanged（增删/详情生成完成）时静默刷新，不打扰用户
- */
-interface VocabState {
-  entries: VocabViewEntry[]
+interface VocabState extends VocabViewData {
   loading: boolean
   error: string | null
   searchInput: string
@@ -21,118 +12,169 @@ interface VocabState {
   sortBy: VocabSortBy
   expandedId: number | null
   selectedId: number | null
+  listPage: number
+  scrollOffset: number
+  drafts: ReadonlyMap<number, string>
   viewMode: VocabViewMode
   cloudMetric: CloudMetric
   learningFilter: LearningFilter
-  evaluatedAt: number
-  stageCounts: Record<LearningStage, number>
-  matchedCount: number
 
   load: () => Promise<void>
   refresh: (silent?: boolean) => Promise<void>
+  suspend: (scrollOffset?: number) => void
+  editNote: (id: number, draft: string | null, expected?: string) => void
   setSearchInput: (v: string) => void
   setSortBy: (v: VocabSortBy) => Promise<void>
   setViewMode: (v: VocabViewMode) => Promise<void>
   setCloudMetric: (v: CloudMetric) => Promise<void>
   setLearningFilter: (v: LearningFilter) => Promise<void>
+  showStage: (stage: LearningStage) => void
   selectEntry: (id: number | null) => void
   toggleExpand: (id: number) => void
   bindEvents: () => () => void
 }
 
-let debounceTimer: ReturnType<typeof setTimeout> | null = null
-let queryVersion = 0
-let sortVersion = 0
+const emptyView: VocabViewData = {
+  entries: [], evaluatedAt: 0, matchedCount: 0,
+  stageCounts: { unseen: 0, fragile: 0, learning: 0, developing: 0, stable: 0 }
+}
+const firstPage = { listPage: 0, scrollOffset: 0 }
 
-export const useVocabStore = create<VocabState>((set, get) => ({
-  entries: [],
-  loading: false,
-  error: null,
-  searchInput: '',
-  search: '',
-  sortBy: 'time',
-  expandedId: null,
-  selectedId: null, viewMode: 'list', cloudMetric: 'weakness', learningFilter: 'all', evaluatedAt: 0,
-  stageCounts: { unseen: 0, fragile: 0, learning: 0, developing: 0, stable: 0 }, matchedCount: 0,
+export const useVocabStore = create<VocabState>((set, get) => {
+  let debounce: ReturnType<typeof setTimeout> | undefined
+  let queryVersion = 0
+  let lastQuery: { search: string; sortBy: VocabSortBy; learningFilter: LearningFilter } | undefined
+  const preferenceVersion = { sortBy: 0, view: 0, cloudMetric: 0 }
 
-  load: async () => {
-    const prefs = useSettingsStore.getState().settings.vocab
-    set({ sortBy: VOCAB_SORTS.some(s => s.value === prefs.sortBy) ? prefs.sortBy : 'time',
-      viewMode: ['list', 'cloud', 'groups'].includes(prefs.view) ? prefs.view : 'list',
-      cloudMetric: CLOUD_METRICS.some(m => m.value === prefs.cloudMetric) ? prefs.cloudMetric : 'weakness' })
-    await get().refresh()
-  },
+  function invalidate() {
+    clearTimeout(debounce)
+    debounce = undefined
+    return ++queryVersion
+  }
 
-  refresh: async (silent = false) => {
-    const version = ++queryVersion
-    const search = get().searchInput.trim()
-    set({ ...(silent ? {} : { loading: true }), error: null, search })
+  async function saveDisplay(field: 'view' | 'cloudMetric', change: () => Promise<void>) {
+    const version = ++preferenceVersion[field]
     try {
-      const result = await window.api.queryVocabView({ search, sortBy: get().sortBy, learningFilter: get().learningFilter })
-      if (version !== queryVersion) return
-      set({ ...result, loading: false })
-    } catch (e) {
-      if (version !== queryVersion) return
-      console.error('[vocab] 刷新失败:', e)
-      set({ loading: false, error: '生词本加载失败，请重试。' })
-    }
-  },
-
-  setSearchInput: (v) => {
-    // 输入一改变就淘汰旧请求，包含防抖等待期间返回的请求。
-    queryVersion++
-    set({ searchInput: v, loading: true, error: null, expandedId: null })
-    if (debounceTimer) clearTimeout(debounceTimer)
-    debounceTimer = setTimeout(() => {
-      set({ search: v.trim(), expandedId: null })
-      void get().refresh()
-    }, 300)
-  },
-
-  setSortBy: async (sortBy) => {
-    const version = ++sortVersion
-    set({ sortBy })
-    const refresh = get().refresh()
-    try {
-      await useSettingsStore.getState().setVocabSortBy(sortBy)
-    } catch (e) {
-      console.error('[vocab] 排序偏好保存失败:', e)
-      await refresh
-      if (version === sortVersion) {
-        set({ error: '当前排序已应用，但偏好保存失败；请重新选择排序重试。' })
+      await change()
+    } catch {
+      if (version === preferenceVersion[field]) {
+        set({ error: '已切换显示方式，但偏好保存失败。请重新选择。' })
       }
     }
-    await refresh
-  },
-
-  toggleExpand: (id) => {
-    set((s) => ({ expandedId: s.expandedId === id ? null : id }))
-  },
-
-  setViewMode: async (viewMode) => {
-    set({ viewMode, error: null })
-    try { await useSettingsStore.getState().setVocabDisplay({ view: viewMode }) }
-    catch { set({ error: '视图已切换，但偏好保存失败；可再次点击视图按钮重试。' }) }
-  },
-  setCloudMetric: async (cloudMetric) => {
-    set({ cloudMetric, error: null })
-    try { await useSettingsStore.getState().setVocabDisplay({ cloudMetric }) }
-    catch { set({ error: '词云指标已切换，但偏好保存失败，请重新选择。' }) }
-  },
-  setLearningFilter: async (learningFilter) => {
-    queryVersion++
-    set({ learningFilter, expandedId: null })
-    await get().refresh()
-  },
-  selectEntry: (selectedId) => set({ selectedId }),
-
-  bindEvents: () => {
-    const refreshVisible = () => {
-      // 不为隐藏列表逐词/逐题重算；退出自测/切回词库时读取新快照。
-      if (useUiStore.getState().view === 'vocab' && !useReviewStore.getState().visible) void get().refresh(true)
-    }
-    const offVocab = window.api.onVocabChanged(refreshVisible)
-    const offReview = window.api.onReviewChanged(refreshVisible)
-    return () => { offVocab(); offReview(); queryVersion++ }
   }
-}))
+
+  return {
+    ...emptyView, ...firstPage, drafts: new Map(),
+    loading: false, error: null,
+    searchInput: '', search: '', sortBy: 'time',
+    expandedId: null, selectedId: null,
+    viewMode: 'list', cloudMetric: 'weakness', learningFilter: 'all',
+
+    async load() {
+      const { sortBy, view, cloudMetric } = useSettingsStore.getState().settings.vocab
+      set({ sortBy, viewMode: view, cloudMetric })
+      await get().refresh()
+    },
+
+    async refresh(silent = false) {
+      const version = invalidate()
+      const { searchInput, sortBy, learningFilter } = get()
+      const search = searchInput.trim()
+      if (!silent) set({ loading: true, error: null })
+      try {
+        const result = await window.api.queryVocabView({ search, sortBy, learningFilter })
+        if (version !== queryVersion) return
+        lastQuery = { search, sortBy, learningFilter }
+        const expanded = get().expandedId
+        set({
+          ...result,
+          search, loading: false, error: null,
+          expandedId: expanded && result.entries.some(entry => entry.id === expanded) ? expanded : null
+        })
+      } catch {
+        if (version !== queryVersion) return
+        const sameQuery = lastQuery?.search === search && lastQuery.sortBy === sortBy && lastQuery.learningFilter === learningFilter
+        // Preserve a valid snapshot on refresh failure, but never attribute
+        // results from the previous search to a different filter or order.
+        if (!sameQuery) set({ ...emptyView, search, expandedId: null })
+        set({ loading: false, error: '生词本加载失败，请重试。' })
+      }
+    },
+
+    suspend(scrollOffset = 0) {
+      invalidate()
+      set({ loading: false, scrollOffset })
+    },
+
+    editNote(id, draft, expected) {
+      const current = get().drafts
+      // A delayed successful save must not discard a more recent edit
+      // made after closing and reopening the same entry.
+      if (expected !== undefined && current.get(id) !== expected) return
+      const drafts = new Map(current)
+      if (draft === null) drafts.delete(id)
+      else drafts.set(id, draft)
+      set({ drafts })
+    },
+
+    setSearchInput(searchInput) {
+      // Invalidate immediately, including replies arriving in the debounce window.
+      invalidate()
+      set({ ...firstPage, searchInput, loading: true, error: null, expandedId: null })
+      debounce = setTimeout(() => void get().refresh(), searchInput.trim() ? 300 : 0)
+    },
+
+    async setSortBy(sortBy) {
+      const version = ++preferenceVersion.sortBy
+      set({ ...firstPage, sortBy, expandedId: null })
+      const refresh = get().refresh()
+      try {
+        await useSettingsStore.getState().setVocabSortBy(sortBy)
+      } catch {
+        await refresh
+        if (version === preferenceVersion.sortBy && !get().error) set({ error: '当前排序已应用，但偏好保存失败。请重新选择。' })
+      }
+      await refresh
+    },
+
+    setViewMode(viewMode) {
+      if (viewMode !== get().viewMode) set({ ...firstPage, viewMode, expandedId: null, error: null })
+      return saveDisplay('view', () => useSettingsStore.getState().setVocabDisplay({ view: viewMode }))
+    },
+
+    setCloudMetric(cloudMetric) {
+      set({ cloudMetric, error: null })
+      return saveDisplay('cloudMetric', () => useSettingsStore.getState().setVocabDisplay({ cloudMetric }))
+    },
+
+    setLearningFilter(learningFilter) {
+      set({ ...firstPage, learningFilter, entries: [], expandedId: null })
+      return get().refresh()
+    },
+
+    // The overview counts the whole collection. An unrelated previous search
+    // must not narrow this drill-down or replace its results after navigation.
+    showStage(stage) {
+      invalidate()
+      set({
+        ...emptyView, ...firstPage,
+        loading: true, error: null, learningFilter: stage,
+        searchInput: '', search: '', selectedId: null, expandedId: null
+      })
+    },
+
+    toggleExpand(id) {
+      set(s => ({ expandedId: s.expandedId === id ? null : id }))
+    },
+    selectEntry: selectedId => set({ selectedId }),
+
+    bindEvents() {
+      const refreshVisible = () => {
+        if (useUiStore.getState().view === 'vocab' && !useReviewStore.getState().visible) void get().refresh(true)
+      }
+      const offVocab = window.api.onVocabChanged(refreshVisible)
+      const offReview = window.api.onReviewChanged(refreshVisible)
+      return () => { offVocab(); offReview(); invalidate() }
+    }
+  }
+})

@@ -25,7 +25,8 @@
 
 | 文档 | 回答的问题 | 何时阅读 |
 |---|---|---|
-| [CURRENT_STATE](CURRENT_STATE.md) | 已发布、已合并、待验收分别是什么？接下来有什么不能误处理？ | 每次新会话 |
+| [CURRENT_STATE](CURRENT_STATE.md) | 已发布、已合并、待验收分别是什么？ | 每次新会话 |
+| [PREVIEW](PREVIEW.md) | 怎样并行试用、迁入词库、回到原版并完成验收？ | 安装预览版或核对行为时 |
 | [ARCHITECTURE](ARCHITECTURE.md) | Windows/Android 怎样共用代码？调用链与平台边界在哪里？ | 新会话先看总图，改架构时深读 |
 | [DATA_MODEL](DATA_MODEL.md) | 哪些表、JSON、时间/位置单位、事务与持久化约束？ | 改数据、查询、迁移、导出时 |
 | [BUSINESS_RULES](BUSINESS_RULES.md) | 功能现在应该怎样表现？哪些看似合理的改法会破坏约定？ | 改相应功能前 |

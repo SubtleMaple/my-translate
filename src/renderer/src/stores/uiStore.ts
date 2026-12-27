@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import { toast } from 'sonner'
 import { useSettingsStore } from './settingsStore'
 
-export type AppView = 'translate' | 'lookup' | 'vocab' | 'settings'
+export type AppView = 'translate' | 'lookup' | 'vocab' | 'study' | 'settings'
 
 /** 临时界面状态；主题偏好由 settingsStore 持久化，ThemeSync 同步系统。 */
 type UiState = {

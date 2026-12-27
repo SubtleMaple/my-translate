@@ -15,9 +15,14 @@
 | 自测/FSRS | `pnpm test:review` | 评分幂等、撤销、跨天/短期加练、前面不泄露答案 |
 | 熟悉度/词云/排序 | `pnpm test:vocab-visuals` | 未测/时钟回拨、同日多次评分、字体碰撞、窄宽深浅 |
 | 导出/文件能力 | `pnpm test:export` | 系统保存窗口、取消、覆盖、URI/真实读回；确认数据未改 |
-| Android Java/网络/存储/构建 | `pnpm typecheck:android`、`pnpm android:apk`及受影响测试 | 当前APK实装、instrumentation full/reload、真机验收 |
+| 学习概览和明细 | `pnpm test:workspace` | 本地自然日、撤销和加练、到期与新增明细逐项核对、分页和窄窗 |
+| 旧词库和分卷 | `pnpm test:vocab-tool`、`pnpm test:workspace` | v1 字段、16 MiB 边界、取消、损坏数据、分卷后逐份迁入和重启，Android 用 `vocab-import` |
+| 本地存储 | `pnpm test:storage` | 隔离进程验证正常退出、失败重试、加密密钥及 Windows v5 备份迁入。Windows 此项使用 PowerShell 7 |
+| Android Java/网络/存储/构建 | `pnpm typecheck:android`、`pnpm android:preview` 或目标常规 APK 构建 | 实装该 APK，执行对应 instrumentation 和真机验收 |
 
-专项命令通常会先执行一次Windows build；连续运行多个已构建专项可用 `pnpm exec electron tests/对应脚本.cjs` 避免重复构建。必须先确保out确实来自当前代码。
+`pnpm typecheck` 覆盖主进程、渲染层、分卷工具和测试的 TypeScript。`pnpm test:desktop` 仅构建一次，再按顺序执行 [check-desktop.cjs](../scripts/check-desktop.cjs) 检出的 `tests/electron-*.cjs`。存储专项由 Node 启动多个独立 Electron 进程。独立 HTML 分卷工具用另一个测试命令，避免依赖旧构建。
+
+[默认目录回归](../tests/electron-profile.cjs)将应用数据根目录重定向到临时目录，并清除测试覆盖变量，确保开发启动不接触原版。[完整备份回归](../tests/electron-storage.cjs)仅向子进程传入临时 APPDATA，验证旧词库副本、拒绝覆盖以及活动自测和自评记录恢复。两项均不使用真实资料。
 
 逐词审校回归含 40 词中 1 条无效、乱序/缺失/重复编号、预览原词保护与检查点恢复。
 
@@ -56,34 +61,40 @@ pnpm dev
 
 ## Android设备验证
 
-构建顺序：
+预览版构建示例
 
 ```powershell
-pnpm install
+pnpm install --frozen-lockfile
 pwsh -NoProfile -File scripts/setup-android.ps1
 pnpm typecheck:android
 pnpm android:web
-pnpm android:apk
+pnpm android:preview
 ```
 
 真实脚本：[setup](../scripts/setup-android.ps1)、[web构建](../scripts/build-android-web.cjs)、[APK构建](../scripts/build-android.ps1)、[instrumentation](../scripts/test-android.ps1)。setup/build支持ToolsRoot；test脚本目前使用默认工具根路径，换位置时需核对脚本，不能假定四个脚本都有相同参数。
 
-instrumentation仅在**可丢弃模拟器**运行，会改写合成词库与设置。先安装刚构建的产品APK，再运行测试脚本（脚本只自动安装测试APK）：
+只使用**可丢弃模拟器**。测试会变更词库、设置、剪贴板及下载目录。先安装当前预览 APK。下例的设备 ID 仅供示范，先用 `devices` 和 `emu avd name` 核对设备。
 
 ```powershell
 $adb = Join-Path $env:LOCALAPPDATA 'MyTranslateAndroid\tools\platform-tools\platform-tools\adb.exe'
 $version = node -p "require('./package.json').version"
+$device = 'emulator-5558'
 & $adb devices
-& $adb -s emulator-5558 install --no-incremental -r "release/android/My-Translate-$version.apk"
-pwsh -NoProfile -File scripts/test-android.ps1 -Device emulator-5558 -Phase full
-pwsh -NoProfile -File scripts/test-android.ps1 -Device emulator-5558 -Phase reload
+& $adb -s $device emu avd name
+& $adb -s $device install --no-incremental -r "release/reading-workspace/android/My-Translate-Preview-$version.apk"
+pwsh -NoProfile -File scripts/test-android.ps1 -Preview -Device $device -Phase all -ResetPreview
 ```
 
-设备ID是示例，使用实际列出的可丢弃emulator。测试报告与拉取文件落本地 `docs/qa-android/`。成功标志为 `ANDROID_CHECKS_PASSED`；full和独立进程reload都要核对，失败不能只看脚本最后有没有退出。
+整套命令在重置前检查模拟器标识、安装路径和已安装 APK 的 SHA256。每个独立场景会清空该模拟器的预览应用数据。只有 `reload` 保留上一步数据，强制重启已保存的模拟器应用。单跑时指定下列阶段，并自行保证独立的初始数据。测试常规包时使用 `pnpm android:apk`，安装常规 APK，单跑时移除 `-Preview`。
 
-- 测试源码：[SmokeTest.java](../android/tests/SmokeTest.java)、[MockModel.java](../android/tests/MockModel.java)，单独instrumentation包，测试TLS证书仅在测试进程信任。
-- 需覆盖Java HTTPS两协议/SSE逐块UTF-8、取消/错误、SQLite与加密文件、剪贴板、触屏短语、系统导出与重启恢复。
-- 交付APK不应包含测试模型、测试证书或调试桥；Android 11/WebView83、Android 15/WebView124通过仅说明对应环境，不替代HarmonyOS4.2真机。
+| 阶段 | 核对重点 |
+|---|---|
+| `full` / `reload` | 本机测试 HTTPS、OpenAI 与 Anthropic、SSE 分块、剪贴板、触屏短语、学习明细、加密保存、导出取消与文件读回。新进程核对设置、词条、复习和推荐顺序 |
+| `vocab-import` | 系统选择 JSON，取消后检查未写库。用提供方 URI 重选并确认，核对重复词、未完成任务和跨块长备注 |
+| `corpus` / `corpus-ai` | 从系统选择器打开真实合成 PDF，分别验证本地入池与测试模型审校、查词 |
+| `corpus-preview` / `corpus-provider` | 旧候选复筛与批删、直接使用文档提供方 URI。后者单测解析，不能代替系统选择器 |
+
+核对各阶段 `ANDROID_CHECKS_PASSED` 与退出码。失败时检查当前阶段和本次截图，避免误拿上次结果。测试源码见 [SmokeTest.java](../android/tests/SmokeTest.java)、[MockModel.java](../android/tests/MockModel.java)。模型与临时证书仅供独立 instrumentation 包使用。Android 11 / WebView 83 及 Android 15 / WebView 124 的模拟器结果不覆盖 HarmonyOS 4.2 真机。
 
 ## 代理与真实模型
 
@@ -95,6 +106,12 @@ pwsh -NoProfile -File scripts/test-android.ps1 -Device emulator-5558 -Phase relo
 - 不把某台机器的固定代理端口、Key或测试账户写入手册/测试源码。
 
 ## Windows构建与校验
+
+预览包使用 [独立配置](../electron-builder.preview.yml)。`pnpm dist:preview` 构建 NSIS 并校验安装身份、运行文件与资源，输出在 `release/reading-workspace/windows`。同目录附 Windows 迁入脚本及 `SHA256SUMS.txt`，见[预览指南](PREVIEW.md)。离线分卷工具单独执行 `pnpm vocab:tool` 或 `pnpm test:vocab-tool`。`pnpm test:preview` 复核归档后，在临时目录内由 Electron 按打包路径加载该 ASAR 和三份外部资源，检查主进程依赖、隔离设置、数据库、五个页面及两种最小尺寸下的预览标识。仍需在目标电脑验证安装与卸载。
+
+只有构建命令会传入 `--write-manifest` 并生成安装包和初始化脚本的校验文件。复测仅读取既有校验文件并比对两份文件。出现差异时先保留原文件并核对来源，不能通过重写校验文件让复测通过。
+
+常规 Windows 包按以下命令生成
 
 ```powershell
 pnpm dist
@@ -116,9 +133,9 @@ node scripts/verify-package.cjs release/verification-build
 ## Android版本与签名
 
 - 根版本来自package.json；Manifest的versionCode独立递增，变更前用户确认。
-- APK构建脚本使用aapt2/javac/D8/zipalign/apksigner，保留签名连续性；签名材料由本机安全管理，不进入Git，迁机按Android README操作。
-- APK和SHA256输出到release/android；构建会校验v2/v3签名，记录实际版本、源码提交、签名证书指纹和文件hash，不能仅凭相同文件名认定是同一个包。
-- 本项目尚无自动数据同步或完整备份导入；安装测试与清理设备必须区分测试profile和用户设备。
+- 构建脚本调用 aapt2、javac、D8、zipalign、apksigner。[verify-android.cjs](../scripts/verify-android.cjs) 在签名前比对包名、权限、启动 Activity、Manifest 限制、UI 与服务资源、WASM、CSP 和 DEX 中的测试标记。
+- 常规包输出在 `release/android`，预览包在 `release/reading-workspace/android`。使用独立签名目录，核验 APK 签名、版本与 SHA256。正式更新另与历史证书指纹对比。密钥不进仓库，备份和迁机见 [Android 说明](../android/README.md)。
+- 仅支持词库 JSON 追加。请保留原应用与原数据，JSON 不包含复习会话或推荐历史。
 
 ## Git与发布交接
 

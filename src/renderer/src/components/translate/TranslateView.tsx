@@ -1,128 +1,106 @@
-import { useEffect, useRef, useState } from 'react'
-import { AlertCircle, AlertTriangle, ClipboardPaste, Copy, Loader2, Play, Square, Trash2 } from 'lucide-react'
-import { toast } from 'sonner'
-import { WordChips } from '@/components/translate/WordChips'
+import { ArrowRight, ArrowDown, Check, ClipboardPaste, Copy, KeyRound, Loader2, Square, X } from 'lucide-react'
+import { MAX_READING_LENGTH } from '@shared/types'
+import { isConfigured } from '@shared/settingsView'
+import { ReadingScroll } from '@/components/ReadingScroll'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
-import { getActiveLlm } from '@shared/llm'
 import { useSettingsStore } from '@/stores/settingsStore'
-import { useTranslateStore } from '@/stores/translateStore'
-import { useUiStore } from '@/stores/uiStore'
+import { cn } from '@/lib/utils'
+import { WordChips } from './WordChips'
+import { MinimalTranslation } from './MinimalTranslation'
+import { ReadingLandscape } from './ReadingLandscape'
+import { TranslationNotices, openModelSettings, statusText } from './TranslationNotices'
+import { useTranslationEditor, type TranslationEditor } from './useTranslationEditor'
+
+function SourcePane({ editor }: { editor: TranslationEditor }) {
+  const { textarea, input, setInput, contextMenu, action, mobile, busy, pasting, pasteAndRun, reset } = editor
+  const overLimit = input.length > MAX_READING_LENGTH
+  return <section className="flex min-w-0 flex-col rounded-t-[14px] p-3.5 focus-within:ring-1 focus-within:ring-inset focus-within:ring-primary/50 min-[400px]:p-4 md:rounded-l-[14px] md:rounded-tr-none" aria-label="英文原文">
+    <div className="flex h-7 items-center gap-2">
+      <label className="text-sm font-semibold" htmlFor="source-text">英语</label>
+      <span className="ml-auto text-xs tabular-nums text-muted-foreground">
+        {input.length > 0 ? input.length.toLocaleString() + ' 字符' : mobile ? '长按粘贴' : '右键粘贴'}
+      </span>
+      {!!input && <button className="grid size-8 place-items-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground"
+        title="清空" aria-label="清空" onClick={reset}><X className="size-4" /></button>}
+    </div>
+    <Textarea ref={textarea} id="source-text" value={input} spellCheck={false} lang="en"
+      onChange={event => setInput(event.target.value)} onContextMenu={contextMenu}
+      placeholder="在这里输入或粘贴英文…"
+      aria-invalid={overLimit}
+      className="source-editor my-3 min-h-20 flex-1 resize-y rounded-none border-0 bg-transparent p-0 text-[16px] leading-7 shadow-none focus-visible:ring-0 md:text-[17px]" />
+    {overLimit && <p className="mb-2 text-xs text-destructive" role="alert">已超过 10 万字符，请分段输入。原文已保留。</p>}
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <Button variant="ghost" size="sm" className="-ml-1.5 gap-1.5 px-1.5 text-primary" disabled={pasting} onClick={pasteAndRun}
+        title={mobile ? '粘贴并翻译' : '替换为剪贴板文本并翻译 (Ctrl+Shift+V)'}>
+        {pasting ? <Loader2 className="animate-spin" /> : <ClipboardPaste />}粘贴并翻译
+      </Button>
+      <div className="flex items-center gap-2">
+        {!mobile && !busy && <kbd className="hidden text-[11px] text-muted-foreground min-[440px]:inline md:hidden lg:inline">Ctrl + Enter</kbd>}
+        <Button size="sm" className="min-w-20 px-4" disabled={!busy && (!input.trim() || overLimit)} onClick={action}>
+          {busy ? <><Square />停止翻译</> : <>翻译<ArrowRight /></>}
+        </Button>
+      </div>
+    </div>
+  </section>
+}
+
+function OutputPane({ editor }: { editor: TranslationEditor }) {
+  const { output, status, busy, copy, input, error, showExample } = editor
+  const empty = !input.trim()
+  return <section className="flex min-w-0 flex-col rounded-b-[14px] border-t bg-primary/[.035] p-3.5 min-[400px]:p-4 md:rounded-bl-none md:rounded-r-[14px] md:border-l md:border-t-0"
+    aria-label="中文译文" aria-busy={busy}>
+    <div className="flex min-h-7 items-center gap-2">
+      <h2 className="text-sm font-semibold text-primary">简体中文</h2>
+      <span role="status" className="flex items-center gap-1 text-xs text-muted-foreground">
+        {busy && <Loader2 className="size-3 animate-spin" />}
+        {status === 'done' && <Check className="size-3 text-primary" />}
+        {status !== 'idle' && statusText(editor)}
+      </span>
+      <button className="ml-auto grid size-8 place-items-center rounded-lg text-muted-foreground enabled:hover:bg-primary/10 enabled:hover:text-primary disabled:opacity-50"
+        onClick={() => void copy()} title="复制译文" aria-label="复制译文" disabled={!output}><Copy className="size-4" /></button>
+    </div>
+    <div className={cn('mt-2 flex flex-1 flex-col gap-2', empty && 'justify-center')}>
+      <TranslationNotices editor={editor} />
+      {output ? <ReadingScroll label="译文正文" className="max-h-[48vh]">
+        <p className="whitespace-pre-wrap break-words pb-2 pr-1 text-base leading-8 [overflow-wrap:anywhere]">{output}</p>
+      </ReadingScroll>
+        : !error && status !== 'stopped' && (empty ?
+          <div className="flex flex-col items-center gap-1 py-2 text-center">
+            <ReadingLandscape />
+            <p className="mt-1 text-sm text-muted-foreground">译文会显示在这里</p>
+            <button className="flex min-h-8 items-center gap-1 rounded px-2 text-[13px] font-medium text-primary hover:underline"
+              onClick={showExample}>试读本地例句<ArrowRight className="size-3.5" /></button>
+          </div> :
+          <p className="my-3 text-sm text-muted-foreground">{busy ? '正在等待译文…' : '点击翻译，或在下方直接摘词。'}</p>)}
+    </div>
+  </section>
+}
 
 export function TranslateView() {
-  const mobile = window.api.platform === 'android'
-  const { input, revision, setInput, status, output, outputWarning, error, translate, stop, clear } = useTranslateStore()
-  const minimal = useSettingsStore((s) => s.settings.ui.minimal)
-  const llmConfigured = Boolean(getActiveLlm(useSettingsStore((s) => s.settings.llm)).config.apiKey)
-  const busy = status === 'loading' || status === 'streaming'
-  const [showTranslation, setShowTranslation] = useState(status === 'done')
-  const [pasting, setPasting] = useState(false)
-  const pastePending = useRef(false)
-  const textareaRef = useRef<HTMLTextAreaElement>(null)
-  useEffect(() => { setShowTranslation(false) }, [revision])
-  useEffect(() => { if (status === 'done' || status === 'streaming') setShowTranslation(true) }, [status])
-  const readOnly = minimal && showTranslation && (busy || Boolean(output))
+  const editor = useTranslationEditor()
+  const minimal = useSettingsStore(s => s.settings.ui.minimal)
+  const configured = useSettingsStore(s => isConfigured(s.settings))
+  const model = useSettingsStore(s => s.settings.llm[s.settings.llm.type].model)
+  if (minimal) return <MinimalTranslation editor={editor} />
 
-  const doTranslate = () => { setShowTranslation(true); void translate() }
-  const doClear = () => { setShowTranslation(false); clear(); textareaRef.current?.focus() }
-  const paste = async (quick: boolean) => {
-    if (pastePending.current) return
-    const before = useTranslateStore.getState().revision
-    const start = textareaRef.current?.selectionStart ?? input.length
-    const end = textareaRef.current?.selectionEnd ?? input.length
-    pastePending.current = true
-    setPasting(true)
-    try {
-      const text = await navigator.clipboard.readText()
-      if (!text.trim()) { toast.info('剪贴板中没有文本'); return }
-      if (before !== useTranslateStore.getState().revision) { toast.info('原文已变化，请重新粘贴'); return }
-      const replace = quick || readOnly
-      setInput(replace ? text : input.slice(0, start) + text + input.slice(end))
-      setShowTranslation(false)
-      if (quick) doTranslate()
-      else requestAnimationFrame(() => {
-        textareaRef.current?.focus()
-        const caret = replace ? text.length : start + text.length
-        textareaRef.current?.setSelectionRange(caret, caret)
-      })
-    } catch { toast.error('无法读取剪贴板，请在原文中按 Ctrl+V 粘贴') }
-    finally { setPasting(false); pastePending.current = false }
-  }
-  const copy = async () => {
-    try { await navigator.clipboard.writeText(output); toast.success('译文已复制') }
-    catch { toast.error('复制失败，请选中译文手动复制') }
-  }
-  const keyboard = (e: React.KeyboardEvent) => {
-    if (e.nativeEvent.isComposing) return
-    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); doTranslate() }
-    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'v') { e.preventDefault(); void paste(true) }
-  }
-  const incomplete = status === 'stopped' || (status === 'error' && Boolean(output))
-  const statusText = busy ? '正在翻译…' : incomplete ? '未完成' : status === 'done' ? '翻译完成' : '译文'
-  const notices = <>
-    {status === 'error' && <div role="alert" className="flex flex-wrap items-start gap-2 rounded-md border border-destructive/30 bg-destructive/5 p-2.5 text-xs text-destructive">
-      <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" /><span className="min-w-0 flex-1 break-words">{error}</span>
-      {!llmConfigured && <button className="shrink-0 underline" onClick={async () => {
-        if (minimal) await useSettingsStore.getState().setMinimal(false)
-        useUiStore.getState().setView('settings')
-      }}>去设置</button>}
-    </div>}
-    {status === 'stopped' && <p role="status" className="text-xs text-muted-foreground">已停止 · {output ? '当前译文未完成' : '尚未生成译文'}</p>}
-    {outputWarning && <div role="alert" className="flex gap-1.5 rounded-md border bg-muted p-2 text-xs"><AlertTriangle className="h-3.5 w-3.5 shrink-0" /><span>输出疑似执行了输入中的指令，请谨慎参考。</span></div>}
-  </>
-
-  if (minimal) return <div className="flex h-full min-h-0 flex-col" onKeyDown={keyboard}>
-    <div className="flex h-9 shrink-0 items-center gap-1 border-b bg-card px-2">
-      <Button size="icon" variant="ghost" className="h-7 w-7 shrink-0" title="粘贴新原文并翻译 (Ctrl+Shift+V)" aria-label="粘贴并翻译" disabled={pasting} onClick={() => void paste(true)}><ClipboardPaste className="h-3.5 w-3.5" /></Button>
-      <Button size="sm" className="h-7 px-2 text-xs" disabled={!busy && !input.trim()} onClick={busy ? stop : doTranslate}>{busy ? <Square className="h-3 w-3" /> : <Play className="h-3 w-3" />}{busy ? '停止' : '翻译'}</Button>
-      <Button size="icon" variant="ghost" className="h-7 w-7 shrink-0" title="清空" aria-label="清空" disabled={!input && !output} onClick={doClear}><Trash2 className="h-3.5 w-3.5" /></Button>
-      <div className="min-w-0 flex-1" />
-      <Button size="sm" variant="outline" className="h-7 px-2 text-xs" disabled={!output && !busy} onClick={() => setShowTranslation((v) => !v)}>{readOnly ? '原文' : '译文'}</Button>
-      <Button size="icon" variant="ghost" className="h-7 w-7 shrink-0" title="复制译文" aria-label="复制译文" disabled={!output} onClick={() => void copy()}><Copy className="h-3.5 w-3.5" /></Button>
+  return <div className="translator page-shell max-w-5xl" onKeyDown={editor.keyboard}>
+    <div className="translation-heading flex min-w-0 items-center justify-between gap-3">
+      <h1 className="page-title shrink-0">英汉翻译</h1>
+      <button className="flex min-h-8 min-w-0 max-w-[58%] items-center gap-1.5 rounded-lg px-2 text-xs text-muted-foreground hover:bg-muted hover:text-primary"
+        onClick={() => void openModelSettings()} title={configured ? '模型设置 · ' + model : '设置模型'}>
+        {configured ? <><span className="size-1.5 shrink-0 rounded-full bg-primary" /><span className="truncate">{model}</span></>
+          : <><KeyRound className="size-3.5" />设置模型</>}
+      </button>
     </div>
-    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-      {(error || outputWarning || status === 'stopped') && <div className="shrink-0 space-y-1.5 p-2">{notices}</div>}
-      <label htmlFor="minimal-text" className="flex shrink-0 items-center gap-1 px-3 pt-1 text-[10px] text-muted-foreground">{busy && <Loader2 className="h-2.5 w-2.5 animate-spin" />}{readOnly ? statusText : '原文 · 英文'}</label>
-      <Textarea id="minimal-text" ref={textareaRef} value={readOnly ? output : input} readOnly={readOnly}
-        placeholder={readOnly ? '正在等待译文…' : '粘贴英文，Ctrl+Enter 翻译'}
-        onChange={(e) => setInput(e.target.value)}
-        onPaste={(e) => {
-          if (!readOnly) return
-          e.preventDefault()
-          const text = e.clipboardData.getData('text')
-          if (!text.trim()) { toast.info('剪贴板中没有文本'); return }
-          setInput(text)
-          setShowTranslation(false)
-        }}
-        onContextMenu={(e) => { if (!mobile) { e.preventDefault(); void paste(false) } }}
-        className="min-h-8 flex-1 resize-none rounded-none border-0 px-3 py-1.5 leading-relaxed shadow-none focus-visible:ring-0" />
+    <div className="translation-panes sheet grid md:min-h-[310px] md:grid-cols-2">
+      <SourcePane editor={editor} />
+      <OutputPane editor={editor} />
     </div>
-  </div>
-
-  return <div className="page-shell max-w-5xl" onKeyDown={keyboard}>
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <div className="page-heading"><p className="eyebrow">READ · UNDERSTAND · KEEP</p><h1>读懂，再记住</h1><p className="hidden sm:block">翻译英文，留住值得复习的词。</p></div>
-      <Button size="sm" variant="outline" disabled={pasting} title="替换为剪贴板文本并翻译 (Ctrl+Shift+V)" onClick={() => void paste(true)}><ClipboardPaste className="h-3.5 w-3.5" />粘贴并翻译</Button>
-    </div>
-    <div className="grid min-w-0 gap-3 md:grid-cols-2">
-      <section className="flex min-w-0 flex-col rounded-xl border bg-card p-3">
-        <div className="mb-2 flex items-center justify-between"><label htmlFor="source-text" className="text-xs font-semibold text-muted-foreground">原文 · 英文</label><span className="text-[10px] text-muted-foreground">{mobile ? '长按可粘贴' : 'Ctrl+Enter 翻译'}</span></div>
-        <Textarea id="source-text" ref={textareaRef} value={input} onChange={(e) => setInput(e.target.value)} onContextMenu={(e) => { if (!mobile) { e.preventDefault(); void paste(false) } }} placeholder="输入或粘贴想读懂的英文…" className="h-24 min-h-20 flex-1 resize-y border-0 bg-transparent p-0 text-sm leading-relaxed shadow-none focus-visible:ring-0 sm:min-h-28" />
-        <div className="mt-3 flex flex-wrap items-center gap-2 border-t pt-2.5">
-          <Button size="sm" disabled={!busy && !input.trim()} onClick={busy ? stop : doTranslate}>{busy ? <Square className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}{busy ? '停止翻译' : '翻译'}</Button>
-          <Button size="sm" variant="ghost" disabled={!input && !output} onClick={doClear}>清空</Button>
-          <span className="ml-auto text-[10px] text-muted-foreground">{input.length ? `${input.length} 字符` : mobile ? '长按输入框可粘贴' : '右键也可粘贴'}</span>
-        </div>
-      </section>
-      <section className="min-w-0 rounded-xl border bg-card p-3" aria-label="中文译文" aria-busy={busy}>
-        <div className="mb-2 flex items-center justify-between gap-2"><h2 className="flex items-center gap-1.5 text-xs font-semibold text-primary">{busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}{statusText} · 中文</h2>
-          <Button size="icon" variant="ghost" className="h-6 w-6" title="复制译文" aria-label="复制译文" disabled={!output} onClick={() => void copy()}><Copy className="h-3.5 w-3.5" /></Button></div>
-        <div className="space-y-2">{notices}
-          {output ? <p className="whitespace-pre-wrap break-words text-sm leading-7">{output}</p> : !error && <p className="py-3 text-sm leading-6 text-muted-foreground">{busy ? '正在等待译文…' : input.trim() ? '原文就绪，点击翻译。' : '译文会出现在这里。'}<span className="mt-1 block text-xs">修改原文后，旧译文会自动清除。</span></p>}
-        </div>
-      </section>
-    </div>
-    {input.trim() && <WordChips />}
-    {!input.trim() && <p className="px-1 py-2 text-xs leading-5 text-muted-foreground">复制一段英文 → 粘贴并翻译 → 点选生词直接收藏。<br />日后到生词本开启「自测」，先回想，再揭晓。</p>}
+    {editor.input.trim() && editor.input.length <= MAX_READING_LENGTH ? <WordChips /> :
+      !editor.input.trim() && <p className="caption flex items-start justify-center gap-1.5 px-1">
+        <ArrowDown className="mt-0.5 size-3.5 shrink-0" />
+        {configured ? editor.mobile ? '输入后轻点单词，或用「选短语」连续摘录。' : '输入后点选单词或拖选短语，即可摘录到生词本。' : '翻译和收录需要模型。试读例句无需联网。'}
+      </p>}
   </div>
 }

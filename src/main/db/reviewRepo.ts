@@ -2,7 +2,8 @@ import type { FSRSParameters } from 'ts-fsrs'
 import type { ReviewAnswer, ReviewConfig, ReviewRating } from '../../shared/types'
 import type { ReviewMemory } from '../services/reviewScheduler'
 import { getDb } from './database'
-import { markDirty } from './persist'
+import { rows } from './sql'
+export { transaction as reviewTransaction } from './sql'
 
 export interface ReviewItem { id: string; entryId: number; repeat: number; notBefore: number; afterAnswered: number }
 export interface ReviewAttempt { questionId: string; entryId: number; word: string; repeat: number; rating: ReviewRating | null; at: number }
@@ -29,21 +30,6 @@ export interface ReviewEvent {
   before: ReviewMemory | null; after: ReviewMemory | null; log?: unknown
 }
 
-function rows(sql: string, params: (number | string)[] = []): unknown[][] {
-  const stmt = getDb().prepare(sql)
-  try {
-    stmt.bind(params)
-    const result: unknown[][] = []
-    while (stmt.step()) result.push(stmt.get())
-    return result
-  } finally { stmt.free() }
-}
-export function reviewTransaction<T>(operation: () => T): T {
-  const db = getDb()
-  db.run('BEGIN')
-  try { const value = operation(); db.run('COMMIT'); markDirty(); return value }
-  catch (error) { db.run('ROLLBACK'); throw error }
-}
 export function getReviewMemories(): Map<number, ReviewMemory> {
   return new Map(rows('SELECT entry_id,payload FROM review_cards').map(r => [Number(r[0]), JSON.parse(String(r[1]))]))
 }

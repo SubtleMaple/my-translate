@@ -4,33 +4,33 @@
 
 @layer base {
   :root {
-    --background: 40 23% 97%;
-    --foreground: 210 16% 17%;
-    --card: 40 30% 99%;
-    --card-foreground: 210 16% 17%;
+    --background: 155 17% 96%;
+    --foreground: 188 25% 14%;
+    --card: 0 0% 100%;
+    --card-foreground: 188 25% 14%;
     --popover: 0 0% 100%;
     --popover-foreground: 222.2 84% 4.9%;
     --primary: 172 65% 27%;
     --primary-foreground: 210 40% 98%;
-    --secondary: 40 16% 93%;
+    --secondary: 165 14% 93%;
     --secondary-foreground: 222.2 47.4% 11.2%;
-    --muted: 40 16% 93%;
-    --muted-foreground: 215.4 16.3% 46.9%;
-    --accent: 40 16% 93%;
+    --muted: 165 14% 93%;
+    --muted-foreground: 191 9% 38%;
+    --accent: 166 16% 91%;
     --accent-foreground: 222.2 47.4% 11.2%;
     --destructive: 0 72% 43%;
     --destructive-foreground: 210 40% 98%;
-    --border: 40 12% 87%;
-    --input: 40 12% 87%;
+    --border: 163 12% 86%;
+    --input: 168 10% 79%;
     --ring: 172 65% 27%;
     --radius: 0.75rem;
     --learning-warm: 32 72% 32%;
   }
 
   .dark {
-    --background: 210 12% 10%;
+    --background: 190 14% 9%;
     --foreground: 210 40% 98%;
-    --card: 210 10% 13%;
+    --card: 190 12% 13%;
     --card-foreground: 210 40% 98%;
     --popover: 210 10% 13%;
     --popover-foreground: 210 40% 98%;
@@ -39,20 +39,20 @@
     --secondary: 210 9% 19%;
     --secondary-foreground: 210 40% 98%;
     --muted: 210 9% 19%;
-    --muted-foreground: 215 20.2% 65.1%;
+    --muted-foreground: 190 10% 69%;
     --accent: 210 9% 19%;
     --accent-foreground: 210 40% 98%;
     --destructive: 0 72% 65%;
     --destructive-foreground: 220 24% 9%;
-    --border: 210 8% 24%;
-    --input: 210 8% 24%;
+    --border: 190 9% 25%;
+    --input: 190 9% 34%;
     --ring: 168 55% 65%;
     --learning-warm: 36 65% 68%;
   }
 }
 
 /* 配色令牌同时用于根主题与设置页色板；所有组件只消费语义变量。 */
-[data-palette='bamboo'] { --primary: 172 55% 28%; --ring: 172 55% 28%; }
+[data-palette='bamboo'] { --primary: 169 78% 25%; --ring: 169 78% 25%; }
 [data-palette='indigo'] { --primary: 222 60% 45%; --ring: 222 60% 45%; }
 [data-palette='iris'] { --primary: 267 38% 45%; --ring: 267 38% 45%; }
 [data-palette='amber'] { --primary: 32 72% 32%; --ring: 32 72% 32%; }
@@ -70,7 +70,8 @@
   [data-learning-stage='unseen'] { --learning-ink: hsl(var(--muted-foreground)); }
   [data-learning-stage='fragile'] { --learning-ink: hsl(var(--destructive)); }
   [data-learning-stage='learning'] { --learning-ink: hsl(var(--learning-warm)); }
-  [data-learning-stage='developing'] { --learning-ink: color-mix(in srgb, hsl(var(--primary)) 65%, hsl(var(--muted-foreground))); }
+  [data-learning-stage='developing'] { --learning-ink: hsl(214 48% 43%); }
+  .dark [data-learning-stage='developing'] { --learning-ink: hsl(214 80% 76%); }
   [data-learning-stage='stable'] { --learning-ink: hsl(var(--primary)); }
   .learning-ink { color: var(--learning-ink); }
   .learning-tag { color: var(--learning-ink); border-color: color-mix(in srgb, var(--learning-ink) 30%, transparent); }
@@ -78,7 +79,29 @@
   .cloud-word rect { fill: transparent; stroke: transparent; }
   .cloud-word:hover rect { fill: hsl(var(--accent) / 0.7); }
   .cloud-word:focus-visible rect { stroke: hsl(var(--ring)); stroke-width: 2; }
-  .page-shell { @apply mx-auto flex w-full min-w-0 flex-col gap-4 p-3 sm:gap-5 sm:p-5; }
+  .main-nav {
+    @apply flex h-[60px] shrink-0 items-stretch gap-1 border-t bg-card px-2 py-1.5;
+    @apply md:order-first md:h-auto md:w-20 md:flex-col md:gap-2 md:overflow-y-auto md:border-r md:border-t-0 md:py-4;
+  }
+  .nav-action {
+    @apply flex min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-xl text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent;
+    @apply md:min-h-[56px] md:flex-none md:text-xs;
+  }
+  .nav-action.nav-active { @apply bg-primary/10 font-semibold text-primary; }
+  @media (min-width: 768px) {
+    .nav-action:last-child { margin-top: auto; }
+  }
+  .sheet {
+    @apply min-w-0 rounded-[14px] border bg-card text-card-foreground;
+    box-shadow: 0 2px 4px -3px hsl(var(--foreground) / .08);
+  }
+  .page-shell { @apply mx-auto flex w-full min-w-0 flex-col gap-3.5 p-3 min-[400px]:gap-4 min-[400px]:p-4 sm:gap-5 sm:p-5 lg:p-7; }
+  .page-title { @apply text-xl font-semibold tracking-tight sm:text-2xl; }
+  .section-title { @apply text-[15px] font-semibold leading-6; }
+  .caption { @apply text-xs leading-5 text-muted-foreground; }
+  .segment { @apply flex min-w-0 items-stretch gap-1 rounded-xl bg-muted p-1; }
+  .segment > button { @apply flex min-h-8 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-lg px-1 text-[13px] font-medium text-muted-foreground hover:text-foreground disabled:opacity-60; }
+  .segment > button[aria-pressed='true'] { @apply bg-card text-primary shadow-sm; }
   .page-heading h1 { @apply text-lg font-semibold tracking-tight; }
   .page-heading > p:last-child { @apply mt-1 text-xs leading-5 text-muted-foreground; }
   .eyebrow { @apply mb-1 text-[9px] font-semibold tracking-[0.2em] text-primary; }
@@ -91,11 +114,25 @@
     @apply border-border;
   }
   body {
-    @apply bg-background text-foreground;
+    @apply overflow-hidden bg-background text-foreground antialiased;
     font-family: 'Segoe UI', 'Microsoft YaHei UI', sans-serif;
   }
-  button, input, textarea {
+  button, input, textarea, select, summary {
     -webkit-app-region: no-drag;
+  }
+  button, summary, select { touch-action: manipulation; }
+  /* Chrome 83 skips the preflight button reset when its selector list uses :where(). */
+  button { -webkit-tap-highlight-color: transparent; -webkit-appearance: none; background-color: transparent; }
+  button:disabled { cursor: default; }
+  ::selection { background-color: hsl(var(--primary) / .2); }
+  input::placeholder, textarea::placeholder { opacity: .8; }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      transition-duration: .01ms !important;
+      animation-duration: .01ms !important;
+      animation-iteration-count: 1 !important;
+      scroll-behavior: auto !important;
+    }
   }
   * {
     scrollbar-width: thin;
@@ -114,4 +151,42 @@
   .no-drag {
     -webkit-app-region: no-drag;
   }
+}
+
+/* 让小窗无需滚动就能看到开头的译文和复制键。宽窗给并排的编辑区更多行。 */
+.source-editor {
+  flex: 1 0 auto;
+  height: clamp(80px, 15vh, 148px);
+  overflow-wrap: anywhere;
+}
+.compact-toasts[data-sonner-toaster] {
+  left: auto !important;
+  right: 6px !important;
+  width: min(320px, calc(100vw - 82px)) !important;
+}
+.compact-toasts [data-sonner-toast] {
+  width: 100% !important;
+  min-height: 18px;
+  padding: 0 6px !important;
+  gap: 4px !important;
+  font-size: 11px !important;
+  line-height: 16px;
+  box-shadow: none !important;
+}
+.compact-toasts [data-content] { min-width: 0; }
+.compact-toasts [data-title] { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.compact-toasts [data-type="error"] [data-title] { white-space: normal; }
+.compact-toasts [data-icon] svg { width: 13px; height: 13px; }
+@media (max-height: 605px) and (max-width: 767px) {
+  .translator.page-shell { gap: 10px; padding: 10px; }
+  .translation-panes > section { padding: 9px 12px; }
+  .source-editor { margin: 6px 0; height: 68px; min-height: 52px; }
+  .translation-panes .reading-landscape { width: 112px; }
+}
+@media (max-height: 500px) and (max-width: 767px) {
+  .translator .translation-heading { display: none; }
+  .translator > .caption { display: none; }
+  .source-editor { height: 54px; }
+  .translation-panes .reading-landscape { display: none; }
+  .translation-panes [aria-busy] p { margin-block: 0; }
 }

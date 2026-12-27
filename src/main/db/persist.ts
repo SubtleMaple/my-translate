@@ -1,40 +1,28 @@
-import { mkdirSync, renameSync, writeFileSync } from 'node:fs'
-import { dirname } from 'node:path'
-
+import { deferredSave, replaceFile } from '../storage'
 import { dbPath, getDb } from './database'
 
-/**
- * sql.js 持久化（sql.js 全内存，必须主动 export 落盘）
- * 策略：变更 → markDirty → 800ms 防抖 db.export() → 写 .tmp → rename 原子替换
- * 退出前必须调用 flushDatabase(true)
- */
+let pendingRemoved = false
+const snapshot = deferredSave(
+  800,
+  () => {
+    replaceFile(dbPath(), getDb().export())
+    pendingRemoved = false
+  },
+  '词库尚未保存。请检查磁盘空间和写入权限，保持应用打开以便重试。'
+)
 
-let dirty = false
-let timer: NodeJS.Timeout | null = null
+export const markDirty = snapshot.markDirty
 
-export function markDirty(): void {
-  dirty = true
-  if (timer) clearTimeout(timer)
-  timer = setTimeout(() => flushDatabase(), 800)
+/** 上次磁盘快照仍可能包含这些待生成词。更换模型前必须先持久化其完成、删除或暂停。 */
+export function notePendingRemoval(): void {
+  pendingRemoved = true
 }
 
-/** @param force 退出/建表等场景强制写盘（忽略脏标记） */
+export function flushPendingRemovals(): void {
+  if (pendingRemoved) snapshot.flush(false, true)
+}
+
+/** New/migrated DBs use force. Corpus checkpoints and normal quit use reportFailure. */
 export function flushDatabase(force = false, reportFailure = false): void {
-  if (timer) {
-    clearTimeout(timer)
-    timer = null
-  }
-  if (!dirty && !force) return
-  try {
-    const data = getDb().export()
-    const p = dbPath()
-    mkdirSync(dirname(p), { recursive: true })
-    const tmp = `${p}.tmp`
-    writeFileSync(tmp, Buffer.from(data))
-    renameSync(tmp, p)
-    dirty = false
-  } catch (e) {
-    console.error('[db] 落盘失败:', e)
-    if (reportFailure) throw Error('保存审校进度失败，请检查磁盘空间后继续。')
-  }
+  snapshot.flush(force, reportFailure)
 }
